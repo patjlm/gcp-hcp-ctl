@@ -221,6 +221,82 @@ conditions appear in `nodepool get`; `-o json` and `-o yaml` return the NodePool
 Nodepool commands use the same endpoint discovery as cluster commands, and the
 same `OSD_API_ENDPOINT` / `api_endpoint` escape hatch to bypass it.
 
+### Terminal UI (`tui`)
+
+Launch an interactive terminal UI to browse and manage the same resources the
+CLI manages, in one screen (header with the current project/region, a sidebar
+tree, a detail panel):
+
+```bash
+osd tui                          # production environment (default)
+osd tui --environment integration
+```
+
+The context (project and region) is selectable inside the TUI: edit the project
+with `p`, pick the region from the discovery manifest with `r` (the regions are
+exactly what `osd regions list` publishes). `R` refreshes the data.
+`--environment` is optional and defaults to production (`OSD_ENVIRONMENT` works
+as on every command).
+
+- **Clusters**: list, detail (release, networking, IAM, maintenance/upgrade policy, conditions),
+  upgrade control plane (`u`), edit (`e`), set/clear the upgrade policy (`U` / `D`),
+  delete (`d`, typed confirmation), create a nodepool (`n`) — the form discovers the usable
+  zones in the cluster's region (suggestions + pick-list validation) and prefills the subnet
+  when the bound VPC has exactly one (`ctrl+n`/`ctrl+p` cycle suggestions, `ctrl+y` accepts) —
+  create a cluster (`c`),
+  toggle auto-refresh every 10s (`a`) on a cluster or nodepool page —
+  refreshes only the selected cluster (and its pools) or the selected nodepool;
+  `v` cycles the pane between the rich text view and the object as YAML/JSON
+  (long lines wrap; `y` copies the raw document).
+  NodePools are children of clusters.
+- **Permissions**: platform API identity for the namespace — list/create/update/delete
+  custom Roles (`c`/`e`/`d`), RoleBindings (`c`/`e`/`d`), the read-only PlatformRole catalog.
+  When the project has no `service-admin` RoleBinding, the Overview and RoleBindings pages
+  link to the environment's HCP signup page (https://signup.prd.gcp-hcp.devshift.net/ for
+  production — clickable OSC 8 hyperlink; integration uses signup.int.gcp-hcp.devshift.net).
+- **Mouse**: the sidebar is clickable; drag the divider to resize the panes; the wheel scrolls the pane under the cursor;
+  `y` copies the pane (or exec log) to the clipboard (OSC 52); `shift+drag` selects
+  text natively; links in the pane underline on hover and are clickable
+  (click opens in the browser, `ctrl+click` copies the URL). Bracketed paste works in forms and typed confirmations.
+- **Preflight**: the `osd preflight` engine, run in-process and rendered natively —
+  project/billing/API readiness, quota headroom, IAM/DNS usage. `P` on the Overview
+  runs the default project check; `P` on an installation runs it against that
+  installation — its IAM/network are exported on the fly to temp files (same converters
+  as `osd iam export` / `osd network export`) and the wiring is checked against the
+  pinned contract. The report renders inline at the bottom of the pane; when required
+  APIs are missing it prints the `gcloud services enable …` command and `x` runs it
+  (asks first).
+
+Long-running flows (creates, deletes, verifies, upgrade policy changes) open a
+blocking output overlay **inside** the TUI: stdout/stderr of the child `osd`
+process stream live into a scrollable pane (`↑`/`↓` scroll, `pgup`/`pgdn`,
+`g`/`G` for top/bottom, `ctrl+c` cancels, `enter`/`esc`/`q` closes when done).
+Shorter synchronous remote actions (refresh, installation ownership/describe/
+verify, preflight) run behind a small wait-wheel popup that closes when the
+call returns; `esc` dismisses it while the action continues in the background.
+The TUI does not suspend; results refresh the sidebar in the background.
+- **Infra**: installations (infra IDs), flattened — one entry each, carrying guest
+  IAM and/or network. From the entry: create cluster (`c`) — IAM and network
+  are auto-exported and passed to `osd cluster create` — create IAM (`i`) or
+  network (`n`) if missing, ownership manifest (`s`), describe network (`D`),
+  verify (`v`: network now, IAM contract when a cluster pins it), destroy
+  either side (`I` / `N`) with typed confirmation. Installations are discovered
+  read-only from the project.
+
+Reads and simple patches go through the same clients as the CLI. Heavy flows
+(cluster/nodepool creation, IAM and network create/destroy, deletes) run the
+exact `osd` code paths in a suspended terminal, so validations, output and
+confirmations are byte-for-byte the CLI's. Actions that need the platform API
+or the GCP API degrade their own section only; the rest of the UI keeps working.
+Destructive actions ask for confirmation (`y`/`n`, or typing the resource name
+for clusters, nodepools, installations and networks).
+
+Keys: `tab` switch panes · `↑`/`↓` or `k`/`j` navigate · `enter` expand/select ·
+`pgup`/`pgdn` scroll · `p` edit project / run preflight · `r` select region · `R` refresh ·
+`e` edit · `c` create · `d` delete · `i`/`n` create IAM/network (from Infra) ·
+`I`/`N` destroy IAM/network on an installation · `E` export IAM receipt · `W` export network JSON ·
+`s`/`D`/`v` ownership / describe / verify · `?` help · `q` quit. See [docs/tui.md](docs/tui.md) for the architecture and mutability contract.
+
 ### Platform API errors and troubleshooting
 
 Cluster and nodepool commands add operation or resource context to a fixed, safe
@@ -349,8 +425,22 @@ The full customer-facing lifecycle — `iam create` → `cluster create
 destroy`, with the receipt handover, drift classes and remediation, exit
 codes and the teardown ordering rationale — is documented in
 [docs/iam-lifecycle.md](docs/iam-lifecycle.md). To discover what exists before
-creating anything: `versions get <version>` shows a release's IAM contract and
+creating anything: `iam list` shows installations (infra IDs) in the project,
+`versions get <version>` shows a release's IAM contract and
 `wifconfigtemplate list`/`get` browse the contract catalog.
+
+```bash
+# List installations in the project
+osd iam list
+
+# Export the IAM receipt of an existing, fully converged installation
+# (read-only; refuses to export unless every resource matches the plan)
+osd iam export gcp1352eu --version 5.0
+
+# The exported receipt is cluster-create input
+osd cluster create my-cluster --iam-config-file gcp1352eu-receipt.json \
+  --network-config-file gcp1352eu-network.json --version 5.0
+```
 
 `iam create` and `network create` verify up front that the Google Cloud services
 they depend on are enabled in the target project, and fail fast with the
@@ -560,6 +650,14 @@ osd network destroy <infra-id> --yes    # skip confirmation prompt
 All create operations are idempotent (safe to run multiple times). Destroy
 operations delete resources in reverse dependency order and tolerate not-found
 errors gracefully.
+
+```bash
+# Export the network config JSON of an existing, fully converged installation
+# (read-only; refuses unless the VPC/subnet/router exist and the subnet is
+# attached to the VPC with Private Google Access enabled)
+osd network export gcp1352eu
+osd network export gcp1352eu --output-file network-config.json
+```
 
 #### Worker egress
 

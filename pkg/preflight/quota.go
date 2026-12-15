@@ -1,4 +1,7 @@
-package cli
+// Package preflight runs the read-only project/infrastructure readiness checks
+// before a cluster is created. It is the single implementation behind both the
+// `osd preflight` command and the preflight view in `osd tui`.
+package preflight
 
 import (
 	"context"
@@ -11,7 +14,7 @@ import (
 	"google.golang.org/api/compute/v1"
 )
 
-type quotaFinding struct {
+type QuotaFinding struct {
 	Name          string               `json:"name"`
 	Status        string               `json:"status"`
 	Detail        string               `json:"detail"`
@@ -23,10 +26,10 @@ type quotaFinding struct {
 	Error         *apierror.Diagnostic `json:"error,omitempty"`
 }
 
-type preflightQuotaReport struct {
+type QuotaReport struct {
 	Region  string         `json:"region,omitempty"`
-	Compute []quotaFinding `json:"compute"`
-	Objects []quotaFinding `json:"objects"`
+	Compute []QuotaFinding `json:"compute"`
+	Objects []QuotaFinding `json:"objects"`
 }
 
 type quotaSuggestion struct {
@@ -34,21 +37,21 @@ type quotaSuggestion struct {
 	free   float64
 }
 
-func quotaReadFailure(name string, err error) quotaFinding {
+func quotaReadFailure(name string, err error) QuotaFinding {
 	detail := "We couldn't verify " + name + " - " + err.Error() + "\n\nThis doesn't mean there is a problem. Please verify with your GCP administrator that you have permission to view this information and that the relevant API is enabled."
-	return quotaFinding{Name: name, Status: "WARN", Detail: detail, Error: apierror.From(err)}
+	return QuotaFinding{Name: name, Status: "WARN", Detail: detail, Error: apierror.From(err)}
 }
 
-func quotaMetrics(quotas []*compute.Quota, suggestions []quotaSuggestion) []quotaFinding {
+func quotaMetrics(quotas []*compute.Quota, suggestions []quotaSuggestion) []QuotaFinding {
 	byName := map[string]*compute.Quota{}
 	for _, quota := range quotas {
 		if quota != nil {
 			byName[quota.Metric] = quota
 		}
 	}
-	var findings []quotaFinding
+	var findings []QuotaFinding
 	for _, suggestion := range suggestions {
-		finding := quotaFinding{Name: suggestion.metric, Status: "WARN", Detail: suggestion.metric + " quota is not reported by Google"}
+		finding := QuotaFinding{Name: suggestion.metric, Status: "WARN", Detail: suggestion.metric + " quota is not reported by Google"}
 		if quota, ok := byName[suggestion.metric]; ok {
 			finding.Status = "OK"
 			finding.Limit, finding.Usage = &quota.Limit, &quota.Usage
@@ -71,8 +74,8 @@ func quotaMetrics(quotas []*compute.Quota, suggestions []quotaSuggestion) []quot
 	return findings
 }
 
-func (r *preflightReport) checkQuotas(ctx context.Context, effective *config.Config, clients preflightClients, iamErr error) {
-	report := &preflightQuotaReport{Region: effective.Region}
+func (r *Report) CheckQuotas(ctx context.Context, effective *config.Config, clients Clients, iamErr error) {
+	report := &QuotaReport{Region: effective.Region}
 	r.Quotas = report
 	disabled := map[string]bool{}
 	if r.Readiness != nil {
@@ -81,9 +84,9 @@ func (r *preflightReport) checkQuotas(ctx context.Context, effective *config.Con
 		}
 	}
 	if disabled["compute.googleapis.com"] {
-		report.Compute = []quotaFinding{{Name: "Compute quotas", Status: "SKIP", Detail: "Compute quota checks not run: compute.googleapis.com is disabled"}}
+		report.Compute = []QuotaFinding{{Name: "Compute quotas", Status: "SKIP", Detail: "Compute quota checks not run: compute.googleapis.com is disabled"}}
 	} else {
-		cloud := clients.network
+		cloud := clients.Network
 		var err error
 		if cloud == nil {
 			cloud, err = networking.NewProjectClient(ctx, effective.Project)
@@ -92,7 +95,7 @@ func (r *preflightReport) checkQuotas(ctx context.Context, effective *config.Con
 			report.Compute = append(report.Compute, quotaReadFailure("Compute quotas", err))
 		} else {
 			if effective.Region == "" {
-				report.Compute = append(report.Compute, quotaFinding{Name: "Regional Compute quotas", Status: "SKIP", Detail: "Regional quotas not checked: select a region with --region"})
+				report.Compute = append(report.Compute, QuotaFinding{Name: "Regional Compute quotas", Status: "SKIP", Detail: "Regional quotas not checked: select a region with --region"})
 			} else {
 				quotas, err := cloud.GetRegionalQuotas(ctx, effective.Region)
 				if err != nil {
@@ -112,30 +115,30 @@ func (r *preflightReport) checkQuotas(ctx context.Context, effective *config.Con
 	if iamErr != nil {
 		report.Objects = append(report.Objects, quotaReadFailure("IAM usage", iamErr))
 	} else {
-		accounts, err := clients.iam.ListServiceAccounts(ctx)
+		accounts, err := clients.IAM.ListServiceAccounts(ctx)
 		if err != nil {
 			report.Objects = append(report.Objects, quotaReadFailure("Service accounts", err))
 		} else {
 			count := len(accounts)
-			finding := quotaFinding{Name: "Service accounts", Status: "OK", Count: &count, Detail: fmt.Sprintf("%d service accounts in use (typically 6–7 per cluster)", count)}
+			finding := QuotaFinding{Name: "Service accounts", Status: "OK", Count: &count, Detail: fmt.Sprintf("%d service accounts in use (typically 6–7 per cluster)", count)}
 			if count >= 90 {
 				finding.Status = "WARN"
 				finding.Detail += "; verify available service-account quota before adding more"
 			}
 			report.Objects = append(report.Objects, finding)
 		}
-		pools, err := clients.iam.ListWorkloadIdentityPools(ctx)
+		pools, err := clients.IAM.ListWorkloadIdentityPools(ctx)
 		if err != nil {
 			report.Objects = append(report.Objects, quotaReadFailure("Workload identity pools", err))
 		} else {
 			count := len(pools)
-			report.Objects = append(report.Objects, quotaFinding{Name: "Workload identity pools", Status: "OK", Count: &count, Detail: fmt.Sprintf("%d workload identity pools, including soft-deleted pools (one per cluster)", count)})
+			report.Objects = append(report.Objects, QuotaFinding{Name: "Workload identity pools", Status: "OK", Count: &count, Detail: fmt.Sprintf("%d workload identity pools, including soft-deleted pools (one per cluster)", count)})
 		}
 	}
 	if disabled["dns.googleapis.com"] {
-		report.Objects = append(report.Objects, quotaFinding{Name: "DNS zones", Status: "SKIP", Detail: "Cloud DNS zone count not checked: dns.googleapis.com is disabled"})
+		report.Objects = append(report.Objects, QuotaFinding{Name: "DNS zones", Status: "SKIP", Detail: "Cloud DNS zone count not checked: dns.googleapis.com is disabled"})
 	} else {
-		cloud := clients.dns
+		cloud := clients.DNS
 		var err error
 		if cloud == nil {
 			cloud, err = dns.NewClient(ctx, effective.Project)
@@ -147,7 +150,7 @@ func (r *preflightReport) checkQuotas(ctx context.Context, effective *config.Con
 		if err != nil {
 			report.Objects = append(report.Objects, quotaReadFailure("DNS zones", err))
 		} else {
-			report.Objects = append(report.Objects, quotaFinding{Name: "DNS zones", Status: "OK", Count: &count, Detail: fmt.Sprintf("%d Cloud DNS managed zones in use (one private zone per cluster)", count)})
+			report.Objects = append(report.Objects, QuotaFinding{Name: "DNS zones", Status: "OK", Count: &count, Detail: fmt.Sprintf("%d Cloud DNS managed zones in use (one private zone per cluster)", count)})
 		}
 	}
 }

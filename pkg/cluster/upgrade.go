@@ -30,19 +30,12 @@ The target may wait for health or rollout capacity before the server approves it
 Use cluster get to see the observed Current Version, desired Target Version, and conditions.`,
 		Args: cobra.ExactArgs(1),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
-			if regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`).MatchString(version) {
-				return nil
-			}
-			parsedVersion, err := utilversion.ParseSemantic(version)
-			if err != nil || parsedVersion.String() != version || strings.Contains(version, "+") {
-				return fmt.Errorf("--version must be major.minor or a canonical complete semantic version without a leading v or build metadata")
-			}
-			return nil
+			return ValidateControlPlaneVersion(version)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			body, err := json.Marshal(map[string]any{"spec": map[string]any{"release": map[string]string{"version": version}}})
+			body, err := BuildControlPlaneUpgradePatch(version)
 			if err != nil {
-				return fmt.Errorf("building upgrade patch: %w", err)
+				return err
 			}
 			client := clientFromCmd(cmd)
 			changed, err := client.Clusters().Patch(cmd.Context(), client.Namespace(), args[0], body)
@@ -76,4 +69,27 @@ func printControlPlaneUpgrade(w io.Writer, cluster *gcpv1.Cluster, format string
 		_, err := fmt.Fprintf(w, "Control-plane upgrade requested for %s (target %s).\n", cluster.Name, cluster.Spec.Release.Version)
 		return err
 	}
+}
+
+// ValidateControlPlaneVersion enforces major.minor or a canonical complete
+// semantic version (no v prefix, no build metadata). Shared with pkg/tui.
+func ValidateControlPlaneVersion(version string) error {
+	if regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`).MatchString(version) {
+		return nil
+	}
+	parsedVersion, err := utilversion.ParseSemantic(version)
+	if err != nil || parsedVersion.String() != version || strings.Contains(version, "+") {
+		return fmt.Errorf("--version must be major.minor or a canonical complete semantic version without a leading v or build metadata")
+	}
+	return nil
+}
+
+// BuildControlPlaneUpgradePatch renders the JSON merge patch for the
+// cluster's desired release. Shared with pkg/tui.
+func BuildControlPlaneUpgradePatch(version string) ([]byte, error) {
+	body, err := json.Marshal(map[string]any{"spec": map[string]any{"release": map[string]string{"version": version}}})
+	if err != nil {
+		return nil, fmt.Errorf("building upgrade patch: %w", err)
+	}
+	return body, nil
 }

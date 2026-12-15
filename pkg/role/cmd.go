@@ -17,6 +17,10 @@ func NewRoleCmd() *cobra.Command {
 	return cmd
 }
 
+// ValidatePermissions checks that a permission set is non-empty, unique and clean.
+// Shared with pkg/tui.
+func ValidatePermissions(permissions []string) error { return validatePermissions(permissions) }
+
 func validatePermissions(permissions []string) error {
 	if len(permissions) == 0 {
 		return fmt.Errorf("at least one --permission is required")

@@ -66,6 +66,8 @@ const (
 	KindAPI Kind = iota
 	// KindOIDC resolves the OIDC issuer base URL (oidc_issuer).
 	KindOIDC
+	// KindAuthorization resolves the global authorization endpoint.
+	KindAuthorization
 )
 
 func (kind Kind) String() string {
@@ -74,6 +76,8 @@ func (kind Kind) String() string {
 		return "platform API endpoint"
 	case KindOIDC:
 		return "OIDC issuer"
+	case KindAuthorization:
+		return "authorization endpoint"
 	default:
 		return "unknown endpoint"
 	}
@@ -125,6 +129,21 @@ var knownEnvLabels = map[string]string{
 // can only extend the discovery hostname — never alter the scheme, the domain
 // suffix, or the path.
 var envLabelPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
+
+// SignupURL returns the onboarding (signup) page for an environment, e.g.
+// https://signup.prd.gcp-hcp.devshift.net/ for production. Unknown environment
+// labels pass through like the discovery hostname does: a shared dev sector
+// maps onto the same scheme.
+func SignupURL(environment string) (string, error) {
+	label := envLabel(environment)
+	if label == "" {
+		return "", fmt.Errorf("env is required to build the signup URL")
+	}
+	if !envLabelPattern.MatchString(label) {
+		return "", fmt.Errorf("invalid env %q: must be an environment name or a discovery subdomain label", environment)
+	}
+	return fmt.Sprintf("https://signup.%s.%s/", label, discoveryDomain), nil
+}
 
 // envLabel resolves an environment value to its discovery subdomain label. A
 // known environment name maps to its short form; any other value is used
@@ -180,9 +199,12 @@ func manifestLegacyV1URL(environment string) (string, error) {
 // overrides stay hidden from help and are not something an end user can supply
 // without already knowing a host.
 func EndpointRequiredError(kind Kind, environment string) error {
-	missing := "platform API endpoint"
-	if kind == KindOIDC {
-		missing = "OIDC issuer"
+	missing := kind.String()
+	if kind == KindAuthorization {
+		if environment == "" {
+			return fmt.Errorf("no %s available: set OSD_ENVIRONMENT (or environment in config) so endpoint discovery can run, or contact support if it persists", missing)
+		}
+		return fmt.Errorf("no %s available: the discovery manifest for %s does not declare one; contact support if it persists", missing, environment)
 	}
 	if environment == "" {
 		return fmt.Errorf("no %s available: set OSD_ENVIRONMENT (or environment in config) so endpoint discovery can run, or contact support if it persists", missing)

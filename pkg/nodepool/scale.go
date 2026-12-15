@@ -39,17 +39,9 @@ func newScaleCmd() *cobra.Command {
 			ctx := cmd.Context()
 			npName := args[0]
 
-			// A JSON merge patch only touches spec.nodeCount; all other spec
-			// fields (platform, release, etc.) are left untouched server-side,
-			// so we don't need to fetch and resend the full spec.
-			patch := map[string]any{
-				"spec": map[string]any{
-					"nodeCount": replicaCount,
-				},
-			}
-			patchData, err := json.Marshal(patch)
+			patchData, err := BuildScalePatch(replicaCount)
 			if err != nil {
-				return fmt.Errorf("building patch: %w", err)
+				return err
 			}
 
 			updated, err := client.NodePools().Patch(ctx, client.Namespace(), npName, patchData)
@@ -70,4 +62,19 @@ func newScaleCmd() *cobra.Command {
 	cmd.Flags().Int32Var(&replicaCount, "replicas", 0, "Number of replicas (required)")
 	cmd.Flags().StringVarP(&outputFmt, "output", "o", "text", "Output format: text, json, yaml")
 	return cmd
+}
+
+// BuildScalePatch renders the JSON merge patch that only touches
+// spec.nodeCount. Shared with pkg/tui so both send identical payloads.
+func BuildScalePatch(replicas int32) ([]byte, error) {
+	patch := map[string]any{
+		"spec": map[string]any{
+			"nodeCount": replicas,
+		},
+	}
+	patchData, err := json.Marshal(patch)
+	if err != nil {
+		return nil, fmt.Errorf("building patch: %w", err)
+	}
+	return patchData, nil
 }

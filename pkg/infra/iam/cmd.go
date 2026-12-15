@@ -31,6 +31,8 @@ with IAM role bindings.`,
 	}
 
 	iamCmd.AddCommand(NewCreateCommand(effective))
+	iamCmd.AddCommand(NewListCommand(effective))
+	iamCmd.AddCommand(NewExportCommand(effective))
 	iamCmd.AddCommand(NewVerifyCommand(effective))
 	iamCmd.AddCommand(NewUpdateCommand(effective))
 	iamCmd.AddCommand(NewDestroyCommand())

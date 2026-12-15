@@ -35,17 +35,13 @@ Start times must use whole seconds; fractional seconds are not supported.
 			if version == "" {
 				return fmt.Errorf("--version is required")
 			}
-			parsedVersion, err := utilversion.ParseSemantic(version)
-			if err != nil || parsedVersion.String() != version || strings.Contains(version, "+") {
-				return fmt.Errorf("--version must be a canonical full semantic version without a v prefix or build metadata")
+			if err := ValidateUpgradeVersion(version); err != nil {
+				return err
 			}
 			if cmd.Flags().Changed("start-time") {
-				timestamp, err := time.Parse(time.RFC3339, startTime)
+				timestamp, err := ValidateStartTime(startTime)
 				if err != nil {
-					return fmt.Errorf("--start-time must be an RFC 3339 timestamp")
-				}
-				if strings.ContainsAny(startTime, ".,") {
-					return fmt.Errorf("--start-time must use whole seconds without fractional seconds")
+					return err
 				}
 				parsedStartTime = timestamp
 			}
@@ -53,15 +49,13 @@ Start times must use whole seconds; fractional seconds are not supported.
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Preserve omitted release settings; explicit null clears a schedule.
-			release := map[string]any{"version": version}
+			var startCtx *time.Time
 			if cmd.Flags().Changed("start-time") {
-				release["upgradeStartTime"] = parsedStartTime.UTC().Format(time.RFC3339)
-			} else if clearStartTime {
-				release["upgradeStartTime"] = nil
+				startCtx = &parsedStartTime
 			}
-			body, err := json.Marshal(map[string]any{"spec": map[string]any{"release": release}})
+			body, err := BuildUpgradePatch(version, startCtx, clearStartTime)
 			if err != nil {
-				return fmt.Errorf("building upgrade patch: %w", err)
+				return err
 			}
 			client := clientFromCmd(cmd)
 			updated, err := client.NodePools().Patch(cmd.Context(), client.Namespace(), args[0], body)
@@ -81,4 +75,44 @@ Start times must use whole seconds; fractional seconds are not supported.
 	cmd.MarkFlagsMutuallyExclusive("start-time", "clear-start-time")
 	cmd.Flags().StringVarP(&outputFmt, "output", "o", "text", "Output format: text, json, yaml")
 	return cmd
+}
+
+// ValidateUpgradeVersion enforces the canonical full semantic version form
+// (no v prefix, no build metadata). Shared with pkg/tui.
+func ValidateUpgradeVersion(version string) error {
+	parsedVersion, err := utilversion.ParseSemantic(version)
+	if err != nil || parsedVersion.String() != version || strings.Contains(version, "+") {
+		return fmt.Errorf("--version must be a canonical full semantic version without a v prefix or build metadata")
+	}
+	return nil
+}
+
+// ValidateStartTime parses an RFC 3339 timestamp with whole seconds only.
+// Shared with pkg/tui.
+func ValidateStartTime(startTime string) (time.Time, error) {
+	timestamp, err := time.Parse(time.RFC3339, startTime)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("--start-time must be an RFC 3339 timestamp")
+	}
+	if strings.ContainsAny(startTime, ".,") {
+		return time.Time{}, fmt.Errorf("--start-time must use whole seconds without fractional seconds")
+	}
+	return timestamp, nil
+}
+
+// BuildUpgradePatch renders the JSON merge patch for a nodepool release
+// change. A nil startTime preserves any existing schedule; clearStartTime
+// sends explicit null to clear it. Shared with pkg/tui.
+func BuildUpgradePatch(version string, startTime *time.Time, clearStartTime bool) ([]byte, error) {
+	release := map[string]any{"version": version}
+	if startTime != nil {
+		release["upgradeStartTime"] = startTime.UTC().Format(time.RFC3339)
+	} else if clearStartTime {
+		release["upgradeStartTime"] = nil
+	}
+	body, err := json.Marshal(map[string]any{"spec": map[string]any{"release": release}})
+	if err != nil {
+		return nil, fmt.Errorf("building upgrade patch: %w", err)
+	}
+	return body, nil
 }

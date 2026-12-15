@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -88,6 +89,103 @@ func NewProjectClient(ctx context.Context, projectID string, opts ...option.Clie
 		projectID: projectID,
 		service:   service,
 	}, nil
+}
+
+// ListZones lists the zone names in the given region whose status is UP.
+func (c *Client) ListZones(ctx context.Context, region string) ([]string, error) {
+	suffix := "/regions/" + region
+	var zones []string
+	pageToken := ""
+	for {
+		req := c.service.Zones.List(c.projectID)
+		if pageToken != "" {
+			req = req.PageToken(pageToken)
+		}
+		page, err := req.Context(ctx).Do()
+		if err != nil {
+			return nil, wrapAuthError("listing zones", err)
+		}
+		for _, z := range page.Items {
+			if strings.HasSuffix(z.Region, suffix) && strings.EqualFold(z.Status, "UP") {
+				zones = append(zones, z.Name)
+			}
+		}
+		if page.NextPageToken == "" {
+			break
+		}
+		pageToken = page.NextPageToken
+	}
+	sort.Strings(zones)
+	return zones, nil
+}
+
+// ListNetworks lists every VPC network in the project.
+func (c *Client) ListNetworks(ctx context.Context) ([]*compute.Network, error) {
+	var networks []*compute.Network
+	pageToken := ""
+	for {
+		req := c.service.Networks.List(c.projectID)
+		if pageToken != "" {
+			req = req.PageToken(pageToken)
+		}
+		page, err := req.Context(ctx).Do()
+		if err != nil {
+			return nil, wrapAuthError("listing networks", err)
+		}
+		networks = append(networks, page.Items...)
+		if page.NextPageToken == "" {
+			return networks, nil
+		}
+		pageToken = page.NextPageToken
+	}
+}
+
+// ListSubnets lists every subnet in the client's region.
+func (c *Client) ListSubnets(ctx context.Context) ([]*compute.Subnetwork, error) {
+	if c.region == "" {
+		return nil, fmt.Errorf("region is required to list subnets")
+	}
+	var subnets []*compute.Subnetwork
+	pageToken := ""
+	for {
+		req := c.service.Subnetworks.List(c.projectID, c.region)
+		if pageToken != "" {
+			req = req.PageToken(pageToken)
+		}
+		page, err := req.Context(ctx).Do()
+		if err != nil {
+			return nil, wrapAuthError("listing subnets", err)
+		}
+		subnets = append(subnets, page.Items...)
+		if page.NextPageToken == "" {
+			return subnets, nil
+		}
+		pageToken = page.NextPageToken
+	}
+}
+
+// ListRouters lists every Cloud Router in the client's region.
+func (c *Client) ListRouters(ctx context.Context) ([]*compute.Router, error) {
+	if c.region == "" {
+		return nil, fmt.Errorf("region is required to list routers")
+	}
+	var routers []*compute.Router
+	pageToken := ""
+	for {
+		req := c.service.Routers.List(c.projectID, c.region)
+		if pageToken != "" {
+			req = req.PageToken(pageToken)
+		}
+		page, err := req.Context(ctx).Do()
+		if err != nil {
+			return nil, wrapAuthError("listing routers", err)
+		}
+		routers = append(routers, page.Items...)
+		if page.NextPageToken == "" {
+			return routers, nil
+		}
+		pageToken = page.NextPageToken
+	}
 }
 
 func (c *Client) GetRegionalQuotas(ctx context.Context, region string) ([]*compute.Quota, error) {

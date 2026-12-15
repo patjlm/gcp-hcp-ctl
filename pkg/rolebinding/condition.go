@@ -160,6 +160,27 @@ func conditionArgs(inputs *[]string, parsed *[]gcpv1.RoleBindingRequirement, upd
 	}
 }
 
+// ParseConditions parses flag-style condition inputs into requirements.
+// Shared with pkg/tui.
+func ParseConditions(inputs []string) ([]gcpv1.RoleBindingRequirement, error) {
+	parsed := make([]gcpv1.RoleBindingRequirement, 0, len(inputs))
+	for _, in := range inputs {
+		if in == "" {
+			continue
+		}
+		parsedCondition, err := parseCondition(in)
+		if err != nil {
+			return nil, err
+		}
+		parsed = append(parsed, parsedCondition)
+	}
+	return parsed, nil
+}
+
+// FormatCondition renders one requirement in the condition syntax.
+// Shared with pkg/tui.
+func FormatCondition(r gcpv1.RoleBindingRequirement) (string, error) { return formatCondition(r) }
+
 func formatCondition(r gcpv1.RoleBindingRequirement) (string, error) {
 	values := make([]string, len(r.Values))
 	for i, v := range r.Values {

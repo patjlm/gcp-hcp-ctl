@@ -1,0 +1,312 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"charm.land/lipgloss/v2"
+
+	"github.com/charmbracelet/x/ansi"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
+)
+
+const (
+	headerHeight = 1
+	footerHeight = 2
+)
+
+// renderHeader renders the single-line banner: current project and region.
+func (m model) renderHeader() string {
+	// Same naming as the terminal window title: environment only for
+	// non-production, project and region as "<none>" when unset.
+	left := " osd"
+	if env := strings.TrimSpace(m.cfg.Environment); env != "" && !config.IsProductionEnvironment(env) {
+		left += " (" + env + ")"
+	}
+	left += fmt.Sprintf(" | (p)roject:%s - (r)egion:%s", valueOr(m.cfg.Project, "<none>"), valueOr(m.cfg.Region, "<none>"))
+	// headerStyle sets no padding; Width is exact.
+	contentWidth := m.width
+	state := "loaded"
+	if m.loading {
+		state = "loading…"
+	} else if !m.lastRefresh.IsZero() {
+		state = "refreshed " + m.lastRefresh.Format("15:04:05")
+	}
+	if m.autoRefresh {
+		state += "  ⟳ 10s"
+	}
+	right := fmt.Sprintf("clusters: %d  nodepools: %d  %s ", len(m.clusters), len(m.nodePools), state)
+	gap := contentWidth - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap < 1 {
+		// Too narrow for both halves: keep the context line, drop the counters.
+		left = truncateANSI(left, contentWidth)
+		return headerStyle.Width(contentWidth).Render(left)
+	}
+	return headerStyle.Width(contentWidth).Render(left + strings.Repeat(" ", gap) + right)
+}
+
+// paneBar renders the one-line strip on top of a pane; the active pane
+// gets the reverse-video band, the inactive one a faint line.
+func paneBar(label string, active bool, width int) string {
+	text := " " + label
+	if active {
+		return paneBarActiveStyle.Width(width).Render(text)
+	}
+	return paneBarInactiveStyle.Width(width).Render(text)
+}
+
+// renderSidebar renders the tree pane, clipped to the body height.
+func (m model) renderSidebar() string {
+	rows := m.visibleRows()
+	var b strings.Builder
+	end := m.treeOffset + m.bodyHeight() - 1
+	if end > len(rows) {
+		end = len(rows)
+	}
+	for i := m.treeOffset; i < end; i++ {
+		n := rows[i]
+		depth := depthOf(m.tree, n)
+		indent := strings.Repeat("  ", depth)
+		expander := "  "
+		if n.expand && len(n.children) > 0 {
+			if n.open {
+				expander = keyStyle.Render("▾") + " "
+			} else {
+				expander = keyStyle.Render("▸") + " "
+			}
+		}
+		label := n.title
+		if n.badge != "" {
+			label += "  " + badgeStyle.Render(n.badge)
+		}
+		line := indent + expander + label
+		if i == m.selected {
+			line = indent + expander + selectedRowStyle.Render(label)
+		} else if n.expand || isGroupKind(n.kind) {
+			line = indent + expander + groupRowStyle.Render(label)
+		} else {
+			line = indent + expander + leafRowStyle.Render(label)
+		}
+		if lipgloss.Width(line) > m.sidebarWidth()-2 {
+			line = truncateANSI(line, m.sidebarWidth()-2)
+		}
+		// Pad the selected row to full width so the highlight reads as a band.
+		if i == m.selected {
+			line += strings.Repeat(" ", max(0, m.sidebarWidth()-2-lipgloss.Width(line)))
+		}
+		b.WriteString(line + "\n")
+	}
+	bar := paneBar("SIDEBAR", m.focus == focusSidebar, m.sidebarWidth())
+	pane := sidebarStyle.Width(m.sidebarWidth()).Height(m.bodyHeight() - 1).Render(b.String())
+	return lipgloss.JoinVertical(lipgloss.Left, bar, pane)
+}
+
+func isGroupKind(k nodeKind) bool {
+	switch k {
+	case kindOverview, kindClustersGroup, kindPermissionsGroup, kindInfra, kindPlatformGroup, kindRolesGroup, kindRoleBindingsGroup, kindPlatformRolesGroup:
+		return true
+	}
+	return false
+}
+
+// truncateANSI shortens s to width cells without breaking ANSI sequences or
+// multibyte runes. Never slice styled output by runes.
+func truncateANSI(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	return ansi.Truncate(s, width, "…")
+}
+
+const (
+	minSidebarWidth   = 16
+	sidebarContentMin = 24 // cells reserved for the content pane while dragging
+	defaultSidebarMin = 28
+	defaultSidebarMax = 44
+)
+
+// sidebarWidth returns the dragged sidebar width when set, else the default
+// auto-computed width/3 clamped to [28,44]. Always clamps to the terminal.
+func (m model) sidebarWidth() int {
+	if m.sidebarW > 0 {
+		return clampSidebarWidth(m.sidebarW, m.width)
+	}
+	w := m.width / 3
+	if w < defaultSidebarMin {
+		w = defaultSidebarMin
+	}
+	if w > defaultSidebarMax {
+		w = defaultSidebarMax
+	}
+	return w
+}
+
+func clampSidebarWidth(x, totalWidth int) int {
+	maxW := totalWidth - sidebarContentMin
+	if maxW < minSidebarWidth {
+		maxW = minSidebarWidth
+	}
+	if x < minSidebarWidth {
+		return minSidebarWidth
+	}
+	if x > maxW {
+		return maxW
+	}
+	return x
+}
+
+// renderFooter renders the status line and the contextual key hints.
+func (m model) renderFooter() string {
+	status := m.status
+	glyph := "●"
+	style := statusOK
+	switch {
+	case m.statusErr:
+		style = statusBad
+	case status == "":
+		status = footerGlobalLine()
+		style = muted
+		glyph = "·"
+	}
+	if m.loading {
+		status = m.spinner.View() + " " + status
+	}
+	hints := m.contextHints()
+	return lipgloss.JoinVertical(lipgloss.Left, style.Render(glyph+" "+status), hints)
+}
+
+// contextHints renders the second footer line: the current view's keys, or a
+// muted placeholder when the view has none. Line 1 carries the global keys.
+func (m model) contextHints() string {
+	n := m.selectedNode()
+	if n == nil {
+		return muted.Render("no actions")
+	}
+	switch n.kind {
+	case kindPlatformRolesGroup:
+		return muted.Render("(read-only catalog)")
+	}
+	rows := viewKeys(n.kind, n)
+	if len(rows) == 0 {
+		switch n.kind {
+		case kindPermissionsGroup:
+			return muted.Render("pick a child section")
+		default:
+			return muted.Render("no actions")
+		}
+	}
+	parts := make([]string, 0, len(rows))
+	for _, r := range rows {
+		parts = append(parts, keyStyle.Render(r[0])+muted.Render(" "+r[1]))
+	}
+	joined := strings.Join(parts, muted.Render(" · "))
+	return truncateANSI(joined, m.width-1)
+}
+
+// renderBusyPopup renders the small wait-wheel popup shown while a
+// synchronous remote action runs. Esc dismisses it; the action continues.
+func (m model) renderBusyPopup() string {
+	var b strings.Builder
+	b.WriteString(modalTitleStyle.Render("Working…") + "\n\n")
+	b.WriteString(fmt.Sprintf("  %s  %s\n", m.spinner.View(), m.busyLabel))
+	if m.busy > 1 {
+		fmt.Fprintf(&b, "\n  (+%d more running)\n", m.busy-1)
+	}
+	b.WriteString("\n" + mutedStyle.Render("esc to dismiss — the work continues in the background") + "\n")
+	return modalStyle.Width(min(max(m.width-8, 24), 64)).Render(b.String())
+}
+
+// renderRegions renders the region picker overlay.
+func (m model) renderRegions() string {
+	var b strings.Builder
+	b.WriteString(modalTitleStyle.Render("Select region") + "\n")
+	b.WriteString(muted.Render("environment: "+valueOr(m.cfg.Environment, "production")) + "\n\n")
+	if len(m.regions) == 0 {
+		if m.regionsErr != nil {
+			b.WriteString(errorTextStyle.Render(fmt.Sprintf("cannot list regions: %v\n", m.regionsErr)))
+		} else {
+			b.WriteString(emptyStateStyle.Render("No regions in the discovery manifest.\n"))
+		}
+		b.WriteString("\n" + mutedStyle.Render("esc closes"))
+		return modalStyle.Width(min(max(m.width-4, 24), 60)).Render(b.String())
+	}
+	for i, region := range m.regions {
+		var line string
+		switch {
+		case i == m.regionSel && region == m.cfg.Region:
+			line = cursorStyle.Render("▸ ") + regionSelected.Render(region) + "  " + regionCurrent.Render("(current)")
+		case i == m.regionSel:
+			line = cursorStyle.Render("▸ ") + regionSelected.Render(region)
+		case region == m.cfg.Region:
+			line = "  " + region + "  " + regionCurrent.Render("(current)")
+		default:
+			line = "  " + region
+		}
+		b.WriteString(line + "\n")
+	}
+	b.WriteString("\n" + mutedStyle.Render("↑↓ move · enter select · esc cancel"))
+	return modalStyle.Width(min(max(m.width-4, 24), 60)).Render(b.String())
+}
+
+// renderHelp renders the key reference overlay: the global bindings (line 1
+// of the footer) plus the keys for the current view (line 2 of the footer).
+func (m model) renderHelp() string {
+	var b strings.Builder
+	b.WriteString(modalTitleStyle.Render("Keys") + "\n\n")
+	modalWidth := min(max(m.width-4, 24), 76)
+	const keyCol = 16                    // width of the key column (%-16s)
+	const prefix = 2 + keyCol + 1        // "  " + key + trailing space
+	descWidth := modalWidth - 6 - prefix // border (1+1) + horizontal padding (2+2), minus the prefix
+	if descWidth < 8 {
+		descWidth = 8
+	}
+	indent := strings.Repeat(" ", prefix)
+	renderSection := func(title string, rows [][2]string) {
+		b.WriteString(mutedStyle.Render(title) + "\n")
+		for _, row := range rows {
+			lines := wrapHelpLine(row[1], descWidth)
+			fmt.Fprintf(&b, "  %s %s\n", keyStyle.Render(fmt.Sprintf("%-16s", row[0])), lines[0])
+			for _, cont := range lines[1:] {
+				fmt.Fprintf(&b, "%s%s\n", indent, cont)
+			}
+		}
+		b.WriteString("\n")
+	}
+	renderSection("Global", globalKeysHelp)
+	if n := m.selectedNode(); n != nil {
+		if rows := viewKeys(n.kind, n); len(rows) > 0 {
+			renderSection(viewTitle(n.kind)+" — this view", rows)
+		} else {
+			b.WriteString(mutedStyle.Render(viewTitle(n.kind) + " — no view-specific keys\n\n"))
+		}
+	}
+	b.WriteString(mutedStyle.Render("esc closes"))
+	return modalStyle.Width(modalWidth).Render(b.String())
+}
+
+// wrapHelpLine greedily word-wraps s to width cells, breaking on spaces.
+// Words longer than width are kept whole (never split mid-word).
+func wrapHelpLine(s string, width int) []string {
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return []string{""}
+	}
+	lines := []string{}
+	cur := ""
+	for _, w := range fields {
+		cand := w
+		if cur != "" {
+			cand = cur + " " + w
+		}
+		if cur != "" && lipgloss.Width(cand) > width {
+			lines = append(lines, cur)
+			cur = w
+			continue
+		}
+		cur = cand
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	return lines
+}

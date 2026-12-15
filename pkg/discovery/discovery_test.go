@@ -105,6 +105,32 @@ func TestManifestURL(t *testing.T) {
 	}
 }
 
+func TestSignupURL(t *testing.T) {
+	cases := map[string]string{
+		"production":           "https://signup.prd.gcp-hcp.devshift.net/",
+		"prod":                 "https://signup.prd.gcp-hcp.devshift.net/",
+		"integration":          "https://signup.int.gcp-hcp.devshift.net/",
+		"stage":                "https://signup.stg.gcp-hcp.devshift.net/",
+		"dev":                  "https://signup.dev.gcp-hcp.devshift.net/",
+		"bff2ec66.platform-ci": "https://signup.bff2ec66.platform-ci.gcp-hcp.devshift.net/",
+		"sandbox.dev":          "https://signup.sandbox.dev.gcp-hcp.devshift.net/",
+	}
+	for env, want := range cases {
+		got, err := SignupURL(env)
+		if err != nil {
+			t.Fatalf("SignupURL(%q): unexpected error: %v", env, err)
+		}
+		if got != want {
+			t.Errorf("SignupURL(%q) = %q, want %q", env, got, want)
+		}
+	}
+	for _, env := range []string{"", "foo@example.com", "foo/bar", "foo bar", "foo..bar", "-foo", "foo-"} {
+		if _, err := SignupURL(env); err == nil {
+			t.Errorf("expected error for invalid env %q", env)
+		}
+	}
+}
+
 func TestEndpointRequiredError(t *testing.T) {
 	// The message names the missing input and the region inputs, without exposing
 	// manifest internals or naming hidden endpoint flags.

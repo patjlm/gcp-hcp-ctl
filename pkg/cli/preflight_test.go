@@ -252,10 +252,10 @@ func preflightFixture(t *testing.T, failIAM bool) (preflightClients, *iam.Receip
 		t.Fatal(err)
 	}
 	return preflightClients{
-		readiness: func(ctx context.Context) (*services.ReadinessReport, error) {
+		Readiness: func(ctx context.Context) (*services.ReadinessReport, error) {
 			return serviceClient.CheckReadinessReport(ctx, opts...)
 		},
-		platform: platform, iam: iamClient, network: networkClient, dns: dnsClient,
+		Platform: platform, IAM: iamClient, Network: networkClient, DNS: dnsClient,
 	}, receipt, &network.CreateOutput{ProjectID: "test-project", Region: "us-central1", NetworkName: "customer-vpc", SubnetName: "customer-subnet"}, networkRead
 }
 

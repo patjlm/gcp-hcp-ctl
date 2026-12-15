@@ -32,6 +32,7 @@ network while a firewall rule still references it.`,
 	}
 
 	networkCmd.AddCommand(NewCreateCommand())
+	networkCmd.AddCommand(NewExportCommand())
 	networkCmd.AddCommand(NewDestroyCommand())
 
 	return networkCmd

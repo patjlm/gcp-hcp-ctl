@@ -18,6 +18,7 @@ import (
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/regions"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/role"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/rolebinding"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/tui"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/update"
 	versions "github.com/openshift-online/gcp-hcp-ctl/pkg/version"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/wifconfigtemplate"
@@ -94,6 +95,7 @@ Configuration priority: CLI flags > environment variables > config file (~/.osd/
 		cluster.NewClusterCmd(cfg),
 		nodepool.NewNodePoolCmd(cfg),
 		regions.NewRegionsCmd(),
+		tui.NewCommand(cfg),
 		versions.NewVersionCmd(),
 		update.NewUpdateCmd(version),
 		newVersionCmd(),

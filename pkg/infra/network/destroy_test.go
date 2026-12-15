@@ -108,7 +108,7 @@ func TestNewNetworkCmd(t *testing.T) {
 		t.Errorf("expected Use to be %q, got %q", "network", cmd.Use)
 	}
 
-	if len(cmd.Commands()) != 2 {
-		t.Errorf("expected 2 subcommands, got %d", len(cmd.Commands()))
+	if len(cmd.Commands()) != 3 {
+		t.Errorf("expected 3 subcommands (create, export, destroy), got %d", len(cmd.Commands()))
 	}
 }
