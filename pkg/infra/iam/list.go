@@ -42,9 +42,14 @@ resources (networks globally; subnets and routers in the region).`,
 			}
 
 			ctx := cmd.Context()
-			iamClient, iamErr := gcpiam.NewClient(ctx, project)
-			if iamErr != nil {
-				fmt.Fprintf(cmd.ErrOrStderr(), "warning: IAM discovery unavailable: %v\n", iamErr)
+			iamProbe := func() (installations.Client, error) { return gcpiam.NewClient(ctx, project) }
+			var netProbe func() (installations.NetworkClient, error)
+			if strings.TrimSpace(region) != "" {
+				netProbe = func() (installations.NetworkClient, error) {
+					return gcpnetwork.NewClient(ctx, project, region)
+				}
+			} else {
+				fmt.Fprintln(cmd.ErrOrStderr(), "warning: network discovery skipped: --region not set")
 			}
 
 			// Best effort: without platform API access, list the GCP-stamped
@@ -62,27 +67,8 @@ resources (networks globally; subnets and routers in the region).`,
 				}
 			}
 
-			var netClient *gcpnetwork.Client
-			var netErr error
-			if strings.TrimSpace(region) != "" {
-				if client, err := gcpnetwork.NewClient(ctx, project, region); err == nil {
-					netClient = client
-				} else {
-					netErr = err
-					fmt.Fprintf(cmd.ErrOrStderr(), "warning: network discovery unavailable: %v\n", err)
-				}
-			} else {
-				fmt.Fprintln(cmd.ErrOrStderr(), "warning: network discovery skipped: --region not set")
-			}
-
-			result := installations.Discover(ctx, installations.Input{
-				IAM:        iamClient,
-				IAMErr:     iamErr,
-				Network:    netClient,
-				NetworkErr: netErr,
-				Region:     region,
-				Clusters:   clusters,
-			})
+			discoveryInput := installations.NewProbeInput(iamProbe, netProbe, region, clusters)
+			result := installations.Discover(ctx, discoveryInput)
 			for _, problem := range result.Problems {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", problem)
 			}

@@ -116,9 +116,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		n := m.selectedNode()
 		switch {
 		case n != nil && n.kind == kindCluster:
-			cmd = targetedClusterCmd(m.rt, n.cluster.Name)
+			cmd = targetedClusterCmd(m.rt, n.cluster.Name, m.refreshGen)
 		case n != nil && n.kind == kindNodePool:
-			cmd = targetedNodePoolCmd(m.rt, n.nodePool.Name)
+			cmd = targetedNodePoolCmd(m.rt, n.nodePool.Name, m.refreshGen)
 		default:
 			// Not on a cluster or nodepool page; keep the timer alive but
 			// do nothing heavy this tick.
@@ -128,6 +128,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmd, m.spinner.Tick, autoRefreshTickCmd())
 
 	case targetedClusterMsg:
+		if msg.gen != m.refreshGen {
+			return m, nil
+		}
 		m.loading = false
 		m.lastRefresh = time.Now()
 		if msg.cluster != nil {
@@ -145,6 +148,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case targetedNodePoolMsg:
+		if msg.gen != m.refreshGen {
+			return m, nil
+		}
 		m.loading = false
 		m.lastRefresh = time.Now()
 		if msg.pool != nil {
@@ -159,6 +165,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case refreshMsg:
+		if msg.gen != m.refreshGen {
+			return m, nil
+		}
 		m.loading = false
 		m.lastRefresh = time.Now()
 		m.clusters = msg.clusters
@@ -185,6 +194,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.maybeLoadInstallationDetails()
 
 	case refreshClustersMsg:
+		if msg.gen != m.refreshGen {
+			return m, nil
+		}
 		m.loading = false
 		m.lastRefresh = time.Now()
 		if msg.clusters != nil {
@@ -206,6 +218,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.noteStatus("clusters refreshed", false)
 
 	case refreshRBACMsg:
+		if msg.gen != m.refreshGen {
+			return m, nil
+		}
 		m.loading = false
 		m.lastRefresh = time.Now()
 		if msg.roles != nil {
@@ -226,6 +241,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.noteStatus("permissions refreshed", false)
 
 	case refreshInstallationsMsg:
+		if msg.gen != m.refreshGen {
+			return m, nil
+		}
 		m.loading = false
 		m.lastRefresh = time.Now()
 		m.installations = msg.installations
@@ -236,7 +254,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case contextSwitchMsg:
 		m.applyContext(msg.project, msg.region)
-		return m, tea.Batch(withBusy("switching project context…", refreshCmd(m.rt)), m.spinner.Tick)
+		return m, tea.Batch(withBusy("switching project context…", refreshCmd(m.rt, m.refreshGen)), m.spinner.Tick)
 
 	case preflightStartedMsg:
 		m.preflightRunning = true
@@ -318,7 +336,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.syncContent()
 			return m, tea.Batch(m.spinner.Tick, m.noteStatus(fmt.Sprintf("%s: %v", msg.action, msg.err), true))
 		}
-		return m, tea.Batch(refreshCmd(m.rt), m.noteStatus(msg.action+": done", false))
+		return m, tea.Batch(refreshCmd(m.rt, m.refreshGen), m.noteStatus(msg.action+": done", false))
 
 	case execOpenMsg:
 		m.mode = modeExecOutput
@@ -369,7 +387,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// Keep the popup open so the output can be read at leisure; refresh the
 		// underlying lists in the background.
-		return m, tea.Batch(refreshCmd(m.rt), note)
+		return m, tea.Batch(refreshCmd(m.rt, m.refreshGen), note)
 
 	case noteMsg:
 		return m, m.noteStatus(msg.text, false)
@@ -721,7 +739,7 @@ func (m model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.openRegionPicker()
 	case "R":
 		m.loading = true
-		return m, tea.Batch(withBusy("refreshing everything…", refreshCmd(m.rt)), m.spinner.Tick, m.noteStatus("refreshing…", false))
+		return m, tea.Batch(withBusy("refreshing everything…", refreshCmd(m.rt, m.refreshGen)), m.spinner.Tick, m.noteStatus("refreshing…", false))
 	case "F":
 		return m, m.refreshView()
 	case "p":
@@ -984,15 +1002,15 @@ func (m *model) refreshView() tea.Cmd {
 	freshNote := func(s string) tea.Cmd { return m.noteStatus(s, false) }
 	switch n.kind {
 	case kindOverview:
-		return tea.Batch(withBusy("refreshing everything…", refreshCmd(m.rt)), m.spinner.Tick, m.noteStatus("refreshing…", false))
+		return tea.Batch(withBusy("refreshing everything…", refreshCmd(m.rt, m.refreshGen)), m.spinner.Tick, m.noteStatus("refreshing…", false))
 	case kindCluster:
-		return tea.Batch(withBusy("refreshing "+n.cluster.Name+"…", targetedClusterCmd(m.rt, n.cluster.Name)), m.spinner.Tick)
+		return tea.Batch(withBusy("refreshing "+n.cluster.Name+"…", targetedClusterCmd(m.rt, n.cluster.Name, m.refreshGen)), m.spinner.Tick)
 	case kindNodePool:
-		return tea.Batch(withBusy("refreshing "+n.nodePool.Name+"…", targetedNodePoolCmd(m.rt, n.nodePool.Name)), m.spinner.Tick)
+		return tea.Batch(withBusy("refreshing "+n.nodePool.Name+"…", targetedNodePoolCmd(m.rt, n.nodePool.Name, m.refreshGen)), m.spinner.Tick)
 	case kindClustersGroup:
-		return tea.Batch(withBusy("refreshing clusters…", refreshClustersCmd(m.rt)), m.spinner.Tick)
+		return tea.Batch(withBusy("refreshing clusters…", refreshClustersCmd(m.rt, m.refreshGen)), m.spinner.Tick)
 	case kindPermissionsGroup, kindPlatformGroup, kindRolesGroup, kindRole, kindRoleBindingsGroup, kindRoleBinding, kindPlatformRolesGroup, kindPlatformRole:
-		return tea.Batch(withBusy("refreshing permissions…", refreshRBACCmd(m.rt)), m.spinner.Tick)
+		return tea.Batch(withBusy("refreshing permissions…", refreshRBACCmd(m.rt, m.refreshGen)), m.spinner.Tick)
 	case kindInfra, kindInstallation:
 		if n.inst != nil {
 			id := n.inst.ID
@@ -1003,7 +1021,7 @@ func (m *model) refreshView() tea.Cmd {
 			m.ownershipInflight[id] = false
 			m.netInfoInflight[id] = false
 		}
-		return tea.Batch(withBusy("refreshing installations…", refreshInstallationsCmd(m.rt, m.clusters)), m.spinner.Tick, freshNote("installations refreshed"), m.maybeLoadInstallationDetails())
+		return tea.Batch(withBusy("refreshing installations…", refreshInstallationsCmd(m.rt, m.clusters, m.refreshGen)), m.spinner.Tick, freshNote("installations refreshed"), m.maybeLoadInstallationDetails())
 	default:
 		return nil
 	}
@@ -1201,7 +1219,7 @@ func (m model) renderContentPane() string {
 		BorderForeground(lipgloss.Color("240")).
 		Padding(0, 1).
 		Render(inner)
-	bar := paneBar("CONTENT", m.focus == focusContent, m.contentWidth())
+	bar := paneLine(m.focus == focusContent, m.contentWidth())
 	return lipgloss.JoinVertical(lipgloss.Left, bar, pane)
 }
 
@@ -1240,6 +1258,7 @@ type contextSwitchMsg struct {
 // applyContext switches project/region in the runtime and drops the cached
 // state; the caller schedules the reload.
 func (m *model) applyContext(project, region string) {
+	m.refreshGen++
 	m.rt.setContext(project, region)
 	m.clusters = nil
 	m.nodePools = nil

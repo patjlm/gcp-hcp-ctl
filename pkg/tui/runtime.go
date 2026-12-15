@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 
 	"sync"
 
@@ -169,20 +168,6 @@ func (rt *runtime) apiTemplatesClient(ctx context.Context) (platformapi.WIFConfi
 		return nil, fmt.Errorf("platform API unavailable")
 	}
 	return client.WIFConfigTemplates(), nil
-}
-
-// resolvedOIDCIssuer returns the fully resolved OIDC issuer URL for the
-// current environment/region and infra-id, via discovery when no explicit
-// endpoint is configured. Returns empty when it cannot be resolved.
-func (rt *runtime) resolvedOIDCIssuer(ctx context.Context, cfg *config.Config, infraID string) string {
-	if cfg.OIDCEndpoint != "" {
-		return fmt.Sprintf("%s/%s", strings.TrimRight(cfg.OIDCEndpoint, "/"), infraID)
-	}
-	info, err := discovery.NewResolver().Region(ctx, cfg)
-	if err != nil || info.OIDCIssuer == "" {
-		return ""
-	}
-	return fmt.Sprintf("%s/%s", strings.TrimRight(info.OIDCIssuer, "/"), infraID)
 }
 
 // authClient returns the cached authorization client (nil when unavailable).

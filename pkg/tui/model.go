@@ -83,6 +83,7 @@ type model struct {
 	installations  []installation
 	errs           sectionErr
 	lastRefresh    time.Time
+	refreshGen     int // generation counter; async refresh results from older generations are discarded
 
 	// installationDetails caches the on-demand live views per infra ID (network
 	// verify lines and live subnet details; ownership manifests for guest IAM).
@@ -146,7 +147,7 @@ func newModel(rt *runtime, cfg *config.Config) model {
 }
 
 func (m model) Init() tea.Cmd {
-	return tea.Batch(m.spinner.Tick, withBusy("loading project state…", refreshCmd(m.rt)))
+	return tea.Batch(m.spinner.Tick, withBusy("loading project state…", refreshCmd(m.rt, m.refreshGen)))
 }
 
 func run(ctx context.Context, cfg *config.Config, stdout, stderr io.Writer) error {

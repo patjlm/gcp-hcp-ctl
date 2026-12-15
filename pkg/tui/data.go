@@ -22,6 +22,7 @@ type sectionErr map[string]error
 
 // refreshMsg carries one full reload round.
 type refreshMsg struct {
+	gen               int
 	clusters          []*gcpv1.Cluster
 	nodePools         []*gcpv1.NodePool
 	roles             []*gcpv1.Role
@@ -37,6 +38,7 @@ type refreshMsg struct {
 // targetedClusterMsg carries a single-cluster refresh (used by auto-refresh);
 // unrelated sections (roles, installations, …) are left untouched.
 type targetedClusterMsg struct {
+	gen       int
 	name      string            // cluster targeted
 	cluster   *gcpv1.Cluster    // fresh object, or nil on failure
 	nodePools []*gcpv1.NodePool // this cluster's pools; nil when list failed or not applicable
@@ -45,6 +47,7 @@ type targetedClusterMsg struct {
 
 // targetedNodePoolMsg carries a single-nodepool refresh.
 type targetedNodePoolMsg struct {
+	gen  int
 	name string
 	pool *gcpv1.NodePool
 	err  error
@@ -69,9 +72,9 @@ const loadTimeout = 45 * time.Second
 // targetedClusterCmd refreshes just one cluster and the nodepools that belong
 // to it. Pool deletions/creations under the target cluster are detected via
 // one List of the namespace; all other clusters' pools are discarded client-side.
-func targetedClusterCmd(rt *runtime, clusterName string) tea.Cmd {
+func targetedClusterCmd(rt *runtime, clusterName string, gen int) tea.Cmd {
 	return func() tea.Msg {
-		msg := targetedClusterMsg{name: clusterName}
+		msg := targetedClusterMsg{gen: gen, name: clusterName}
 		ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
 		defer cancel()
 		if rt.api == nil {
@@ -107,9 +110,9 @@ func targetedClusterCmd(rt *runtime, clusterName string) tea.Cmd {
 }
 
 // targetedNodePoolCmd refreshes just one nodepool.
-func targetedNodePoolCmd(rt *runtime, poolName string) tea.Cmd {
+func targetedNodePoolCmd(rt *runtime, poolName string, gen int) tea.Cmd {
 	return func() tea.Msg {
-		msg := targetedNodePoolMsg{name: poolName}
+		msg := targetedNodePoolMsg{gen: gen, name: poolName}
 		ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
 		defer cancel()
 		if rt.api == nil {
@@ -190,26 +193,17 @@ func loadRBACSection(ctx context.Context, rt *runtime) (roles []*gcpv1.Role, bin
 // (guest IAM stamps, WIF pools, custom roles, networks, subnets, routers)
 // and for clusters known to the platform API.
 func discoverInstallations(ctx context.Context, rt *runtime, clusters []*gcpv1.Cluster) ([]installation, []string) {
-	iamClient, iamErr := rt.gcpClient(ctx)
-	var netClient installationspkg.NetworkClient
-	var netErr error
-	if rt.cfg.Region != "" {
-		if c, err := rt.netClient(ctx); err == nil {
-			netClient = c
-		} else {
-			netErr = err
-		}
-	} else {
-		netErr = fmt.Errorf("region is required to probe network resources")
-	}
-	result := installationspkg.Discover(ctx, installationspkg.Input{
-		IAM:        iamClient,
-		IAMErr:     iamErr,
-		Network:    netClient,
-		NetworkErr: netErr,
-		Region:     rt.cfg.Region,
-		Clusters:   clusters,
-	})
+	result := installationspkg.Discover(ctx, installationspkg.NewProbeInput(
+		func() (installationspkg.Client, error) { return rt.gcpClient(ctx) },
+		func() (installationspkg.NetworkClient, error) {
+			if rt.cfg.Region == "" {
+				return nil, fmt.Errorf("region is required to probe network resources")
+			}
+			return rt.netClient(ctx)
+		},
+		rt.cfg.Region,
+		clusters,
+	))
 	return result.Installations, result.Problems
 }
 
@@ -228,9 +222,9 @@ func mergeSectionErrs(cur sectionErr, owned []string, fresh sectionErr) sectionE
 	return out
 }
 
-func refreshCmd(rt *runtime) tea.Cmd {
+func refreshCmd(rt *runtime, gen int) tea.Cmd {
 	return func() tea.Msg {
-		msg := refreshMsg{errs: sectionErr{}}
+		msg := refreshMsg{gen: gen, errs: sectionErr{}}
 		ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
 		defer cancel()
 
@@ -253,24 +247,27 @@ func refreshCmd(rt *runtime) tea.Cmd {
 }
 
 type refreshClustersMsg struct {
+	gen           int
 	clusters      []*gcpv1.Cluster
 	nodePools     []*gcpv1.NodePool
 	platformRoles []*gcpv1.PlatformRole
 	errs          sectionErr
 }
 type refreshRBACMsg struct {
+	gen           int
 	roles         []*gcpv1.Role
 	bindings      []*gcpv1.RoleBinding
 	platformRoles []*gcpv1.PlatformRole
 	errs          sectionErr
 }
 type refreshInstallationsMsg struct {
+	gen           int
 	installations []installation
 	problems      []string
 }
 
 // refreshClustersCmd reloads just the regional platform API section for F.
-func refreshClustersCmd(rt *runtime) tea.Cmd {
+func refreshClustersCmd(rt *runtime, gen int) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
 		defer cancel()
@@ -278,13 +275,13 @@ func refreshClustersCmd(rt *runtime) tea.Cmd {
 			buildAPIClient(ctx, rt)
 		}
 		clusters, nodePools, platformRoles, errs := loadClustersSection(ctx, rt)
-		return refreshClustersMsg{clusters: clusters, nodePools: nodePools, platformRoles: platformRoles, errs: errs}
+		return refreshClustersMsg{gen: gen, clusters: clusters, nodePools: nodePools, platformRoles: platformRoles, errs: errs}
 	}
 }
 
 // refreshRBACCmd reloads the authorization section (Roles/RoleBindings) and
 // the read-only PlatformRole catalog for F.
-func refreshRBACCmd(rt *runtime) tea.Cmd {
+func refreshRBACCmd(rt *runtime, gen int) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
 		defer cancel()
@@ -292,7 +289,7 @@ func refreshRBACCmd(rt *runtime) tea.Cmd {
 			buildAPIClient(ctx, rt)
 		}
 		roles, bindings, errs := loadRBACSection(ctx, rt)
-		msg := refreshRBACMsg{roles: roles, bindings: bindings, errs: errs}
+		msg := refreshRBACMsg{gen: gen, roles: roles, bindings: bindings, errs: errs}
 		if rt.api == nil {
 			msg.errs["platformroles"] = rt.apiErr
 		} else if pr, err := rt.api.PlatformRoles().List(ctx); err != nil {
@@ -306,12 +303,12 @@ func refreshRBACCmd(rt *runtime) tea.Cmd {
 }
 
 // refreshInstallationsCmd re-runs installation discovery for F.
-func refreshInstallationsCmd(rt *runtime, clusters []*gcpv1.Cluster) tea.Cmd {
+func refreshInstallationsCmd(rt *runtime, clusters []*gcpv1.Cluster, gen int) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
 		defer cancel()
 		installations, problems := discoverInstallations(ctx, rt, clusters)
-		return refreshInstallationsMsg{installations: installations, problems: problems}
+		return refreshInstallationsMsg{gen: gen, installations: installations, problems: problems}
 	}
 }
 

@@ -2,10 +2,8 @@ package rolebinding
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/internal/access"
-	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
 	gcpv1 "github.com/openshift-online/gecko/platform-api/api/public/v1"
 	"github.com/spf13/cobra"
 )
@@ -24,37 +22,29 @@ permission-set replacement, this is a partial update.`,
 		Example: updateExamples,
 		Args:    conditionArgs(&conditions, &parsed, true),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var patch platformapi.RoleBindingPatch
-			if cmd.Flags().Changed("subject") {
-				email, err := NormalizeEmail(subject)
-				if err != nil {
-					return fmt.Errorf("invalid --subject: %w", err)
-				}
-				patch.Subject = &email
-			}
 			p, r := cmd.Flags().Changed("platform-role"), cmd.Flags().Changed("role")
 			if p && r {
 				return fmt.Errorf("--platform-role and --role are mutually exclusive")
 			}
-			if p || r {
-				kind, name := "Role", role
-				if p {
-					kind, name = "PlatformRole", platformRole
-				}
-				if strings.TrimSpace(name) == "" {
-					return fmt.Errorf("role reference must not be empty")
-				}
-				patch.RoleRef = &gcpv1.RoleRef{Kind: kind, Name: name, APIGroup: gcpv1.GroupVersion.Group}
-			}
+			var conds []gcpv1.RoleBindingRequirement
 			if cmd.Flags().Changed("condition") {
-				patch.Conditions = &parsed
+				if len(parsed) == 0 {
+					return fmt.Errorf("conditions must not be empty")
+				}
+				conds = parsed
 			}
-			if clear {
-				empty := make([]gcpv1.RoleBindingRequirement, 0)
-				patch.Conditions = &empty
+			kind, name := "", ""
+			if p {
+				kind, name = "PlatformRole", platformRole
+			} else if r {
+				kind, name = "Role", role
 			}
-			if patch.Subject == nil && patch.RoleRef == nil && patch.Conditions == nil {
-				return fmt.Errorf("at least one update flag is required")
+			patch, err := BuildRoleBindingPatch(subject, kind, name, conds, clear)
+			if err != nil {
+				return err
+			}
+			if err != nil {
+				return err
 			}
 			c := access.Client(cmd)
 			binding, err := c.RoleBindings().Patch(cmd.Context(), c.Namespace(), args[0], patch)

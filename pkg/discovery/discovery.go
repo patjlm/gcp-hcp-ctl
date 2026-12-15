@@ -130,6 +130,24 @@ var knownEnvLabels = map[string]string{
 // suffix, or the path.
 var envLabelPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
 
+// ResolveInstallationIssuer computes the installation-specific OIDC issuer
+// URL. When cfg.OIDCEndpoint is set it is used (the resolved URL is
+// cfg + "/" + infraID); otherwise it is resolved via discovery (the configured
+// environment's manifest). Errors are preserved.
+func ResolveInstallationIssuer(ctx context.Context, cfg *config.Config, infraID string) (string, error) {
+	if cfg.OIDCEndpoint != "" {
+		return fmt.Sprintf("%s/%s", strings.TrimRight(cfg.OIDCEndpoint, "/"), infraID), nil
+	}
+	info, err := NewResolver().Region(ctx, cfg)
+	if err != nil {
+		return "", err
+	}
+	if info.OIDCIssuer == "" {
+		return "", EndpointRequiredError(KindOIDC, cfg.Environment)
+	}
+	return fmt.Sprintf("%s/%s", strings.TrimRight(info.OIDCIssuer, "/"), infraID), nil
+}
+
 // SignupURL returns the onboarding (signup) page for an environment, e.g.
 // https://signup.prd.gcp-hcp.devshift.net/ for production. Unknown environment
 // labels pass through like the discovery hostname does: a shared dev sector

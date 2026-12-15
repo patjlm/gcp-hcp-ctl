@@ -23,11 +23,11 @@ import (
 	gcpv1 "github.com/openshift-online/gecko/platform-api/api/public/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/discovery"
 	gcpnetwork "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/networking"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam"
 
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/network"
-	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/role"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/rolebinding"
 )
@@ -61,12 +61,16 @@ func exportInfraConfigs(ctx context.Context, rt *runtime, inst *installation, di
 	}
 	preflightCtx, preflightCancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer preflightCancel()
+	issuer, err := discovery.ResolveInstallationIssuer(preflightCtx, rt.cfg, inst.ID)
+	if err != nil {
+		return "", "", fmt.Errorf("resolving OIDC issuer for %s: %w", inst.ID, err)
+	}
 	exportReq := iam.ExportOptions{
 		ProjectID:     rt.cfg.Project,
 		InfraID:       inst.ID,
 		Version:       version,
 		ChannelGroup:  channel,
-		OIDCIssuerURL: rt.resolvedOIDCIssuer(preflightCtx, rt.cfg, inst.ID),
+		OIDCIssuerURL: issuer,
 		OutputFile:    iamFile,
 	}
 	if _, err := iam.Export(preflightCtx, iamCloud, servicesClient, iamVersions, iamTemplates, exportReq, logger); err != nil {
@@ -129,8 +133,21 @@ func createClusterFromInfraCmd(rt *runtime, inst *installation, clusterName, ver
 			return execDoneMsg{action: title, err: err}
 		}
 
-		// Run cluster create
-		cmd := exec.CommandContext(ctx, full[0], full[1:]...) // #nosec G204 -- os.Executable() output, no shell
+		// Run cluster create. SIGINT is forwarded on cancel so the child can
+		// flush a partial receipt; SIGKILL would skip it.
+		cmd := exec.Command(full[0], full[1:]...) // #nosec G204 -- os.Executable() output, no shell
+		rt.mu.Lock()
+		rt.execCancel = func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Signal(os.Interrupt)
+			}
+		}
+		rt.mu.Unlock()
+		defer func() {
+			rt.mu.Lock()
+			rt.execCancel = nil
+			rt.mu.Unlock()
+		}()
 		cmd.Stdin = nil
 		pr, pw, err := os.Pipe()
 		if err != nil {
@@ -338,13 +355,8 @@ func exportNetworkCmd(rt *runtime, infraID, path string) tea.Cmd {
 		if err != nil {
 			return actionMsg{action: "export network config", err: err}
 		}
-		body, err := json.MarshalIndent(result, "", "  ")
-		if err != nil {
+		if err := network.WriteConfig(result, path); err != nil {
 			return actionMsg{action: "export network config", err: err}
-		}
-		body = append(body, '\n')
-		if err := os.WriteFile(path, body, 0o600); err != nil {
-			return actionMsg{action: "export network config", err: fmt.Errorf("writing %s: %w", path, err)}
 		}
 		return actionMsg{action: "network config saved to " + path}
 	}
@@ -565,31 +577,24 @@ func createRoleBindingCmd(rt *runtime, name, subject, roleKind, roleName, condit
 }
 
 func updateRoleBindingCmd(rt *runtime, name, subject, roleKind, roleName, conditions string, clearConditions bool) tea.Cmd {
-	var patch platformapi.RoleBindingPatch
-	if strings.TrimSpace(subject) != "" {
-		email, err := rolebinding.NormalizeEmail(subject)
-		if err != nil {
-			return actionErrorCmd("update rolebinding " + name + ": invalid subject email")
-		}
-		patch.Subject = &email
-	}
-	if strings.TrimSpace(roleKind) != "" || strings.TrimSpace(roleName) != "" {
-		if roleKind == "" || roleName == "" {
-			return actionErrorCmd("update rolebinding " + name + ": role-ref needs both a kind and a name")
-		}
-		patch.RoleRef = &gcpv1.RoleRef{Kind: roleKind, Name: roleName, APIGroup: gcpv1.GroupVersion.Group}
-	}
+	var reqs []gcpv1.RoleBindingRequirement
+	condInput := strings.TrimSpace(conditions)
 	switch {
-	case clearConditions:
-		empty := []gcpv1.RoleBindingRequirement{}
-		patch.Conditions = &empty
-	case strings.TrimSpace(conditions) != "":
-		split := strings.Split(conditions, ";")
-		parsed, err := rolebinding.ParseConditions(split)
+	case clearConditions && condInput != "":
+		return actionErrorCmd("update rolebinding " + name + ": --clear-conditions and --conditions are mutually exclusive")
+	case condInput != "":
+		parsed, err := rolebinding.ParseConditions(strings.Split(condInput, ";"))
 		if err != nil {
 			return actionErrorCmd("update rolebinding " + name + ": " + err.Error())
 		}
-		patch.Conditions = &parsed
+		if len(parsed) == 0 {
+			return actionErrorCmd("update rolebinding " + name + ": conditions must not be empty")
+		}
+		reqs = parsed
+	}
+	patch, err := rolebinding.BuildRoleBindingPatch(subject, roleKind, roleName, reqs, clearConditions)
+	if err != nil {
+		return actionErrorCmd("update rolebinding " + name + ": " + err.Error())
 	}
 	return mutateCmd("update rolebinding "+name, func(ctx context.Context) error {
 		if err := requireAuthAPI(rt); err != nil {

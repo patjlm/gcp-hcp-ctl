@@ -45,6 +45,29 @@ type NetworkClient interface {
 	ListRouters(ctx context.Context) ([]*computev1.Router, error)
 }
 
+// NewProbeInput builds the probe input by invoking the given client
+// factories. nil factory means "skip this probe"; a factory returning an
+// error yields a probe failure (never a typed-nil interface). Regions are
+// required to probe network resources.
+func NewProbeInput(iamWork func() (Client, error), netWork func() (NetworkClient, error), region string, clusters []*gcpv1.Cluster) Input {
+	in := Input{Clusters: clusters, Region: region}
+	if iamWork != nil {
+		if client, err := iamWork(); err == nil {
+			in.IAM = client
+		} else {
+			in.IAMErr = err
+		}
+	}
+	if netWork != nil {
+		if client, err := netWork(); err == nil {
+			in.Network = client
+		} else {
+			in.NetworkErr = err
+		}
+	}
+	return in
+}
+
 // Input carries everything one discovery round needs: the IAM client (may be
 // nil when ADC is unavailable), the network client (may be nil; subnets and
 // routers are skipped without a region) and the platform API cluster view.

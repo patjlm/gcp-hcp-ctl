@@ -104,7 +104,7 @@ func openClusterEditor(m *model, c *gcpv1.Cluster) {
 		return cluster.ValidateControlPlaneVersion(s)
 	}})
 	fields = append(fields, formField{label: "Endpoint access", placeholder: emptyDash(endpointAccessOf(c)) + " (Private | PublicAndPrivate; empty keeps current)", validate: enumValidate("endpoint access", "Private", "PublicAndPrivate")})
-	if c.Spec.DNS.BaseDomain == "" {
+	if c.Spec.DNS == nil || c.Spec.DNS.BaseDomain == "" {
 		fields = append(fields, formField{label: "Base domain", placeholder: "example.com (first-time set only; empty keeps unset)", validate: func(s string) error {
 			if !baseDomainPattern.MatchString(s) {
 				return fmt.Errorf("base domain must be a valid domain")

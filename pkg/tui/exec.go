@@ -2,9 +2,6 @@ package tui
 
 import (
 	"bufio"
-	"context"
-	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -92,9 +89,15 @@ func (m model) renderExecPopup() string {
 // Shared by execOsd and the combined cluster-create flow.
 func streamExec(rt *runtime, title string, full []string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithCancel(context.Background())
+		cmd := exec.Command(full[0], full[1:]...) // #nosec G204 -- os.Executable() output, no shell
+		// Forward SIGINT on cancel so a child with a signal handler (which
+		// flushes a partial receipt) can honor it; SIGKILL would skip that.
 		rt.mu.Lock()
-		rt.execCancel = cancel
+		rt.execCancel = func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Signal(os.Interrupt)
+			}
+		}
 		rt.mu.Unlock()
 		defer func() {
 			rt.mu.Lock()
@@ -102,8 +105,7 @@ func streamExec(rt *runtime, title string, full []string) tea.Cmd {
 			rt.mu.Unlock()
 		}()
 
-		cmd := exec.CommandContext(ctx, full[0], full[1:]...) // #nosec G204 -- os.Executable() output, no shell
-		cmd.Stdin = nil                                       // EOF; none of our flows read stdin
+		cmd.Stdin = nil // EOF; none of our flows read stdin
 		pr, pw, err := os.Pipe()
 		if err != nil {
 			return execDoneMsg{action: title, err: err}
@@ -130,9 +132,6 @@ func streamExec(rt *runtime, title string, full []string) tea.Cmd {
 		<-drained
 		_ = pr.Close()
 		if waitErr != nil {
-			if errors.Is(waitErr, context.Canceled) {
-				waitErr = fmt.Errorf("cancelled by user")
-			}
 			return execDoneMsg{action: title, err: waitErr}
 		}
 		return execDoneMsg{action: title}

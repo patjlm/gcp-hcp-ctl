@@ -45,14 +45,14 @@ func (m model) renderHeader() string {
 	return headerStyle.Width(contentWidth).Render(left + strings.Repeat(" ", gap) + right)
 }
 
-// paneBar renders the one-line strip on top of a pane; the active pane
-// gets the reverse-video band, the inactive one a faint line.
-func paneBar(label string, active bool, width int) string {
-	text := " " + label
+// paneLine renders the one-line rule on top of a pane; the active pane gets
+// the accent line, the inactive pane a faint one.
+func paneLine(active bool, width int) string {
+	line := strings.Repeat("─", width)
 	if active {
-		return paneBarActiveStyle.Width(width).Render(text)
+		return paneLineActiveStyle.Render(line)
 	}
-	return paneBarInactiveStyle.Width(width).Render(text)
+	return paneLineInactiveStyle.Render(line)
 }
 
 // renderSidebar renders the tree pane, clipped to the body height.
@@ -96,7 +96,7 @@ func (m model) renderSidebar() string {
 		}
 		b.WriteString(line + "\n")
 	}
-	bar := paneBar("SIDEBAR", m.focus == focusSidebar, m.sidebarWidth())
+	bar := paneLine(m.focus == focusSidebar, m.sidebarWidth())
 	pane := sidebarStyle.Width(m.sidebarWidth()).Height(m.bodyHeight() - 1).Render(b.String())
 	return lipgloss.JoinVertical(lipgloss.Left, bar, pane)
 }

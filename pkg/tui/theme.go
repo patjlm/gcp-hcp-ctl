@@ -12,8 +12,8 @@ import (
 var (
 	headerStyle = lipgloss.NewStyle().Bold(true).Reverse(true)
 
-	paneBarActiveStyle   = lipgloss.NewStyle().Bold(true).Background(lipgloss.Color("214")).Foreground(lipgloss.Color("232"))
-	paneBarInactiveStyle = lipgloss.NewStyle().Faint(true)
+	paneLineActiveStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
+	paneLineInactiveStyle = lipgloss.NewStyle().Faint(true)
 
 	sidebarStyle = lipgloss.NewStyle().Padding(0, 1)
 

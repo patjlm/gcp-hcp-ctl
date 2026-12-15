@@ -84,6 +84,20 @@ func Export(ctx context.Context, cloud previewClient, services serviceChecker, v
 		unconverged = append(unconverged, fmt.Sprintf("workload identity provider %s: %s", preview.Plan.WorkloadIdentityProvider.ID, preview.Provider.Status))
 	}
 	findings = append(findings, unconverged...)
+	// Grants: the preview enforces resources exist with matching content but
+	// never reads the project IAM policy; an installation missing a planned
+	// binding would still be exported as COMPLETE. Verify the grants too.
+	if verifyCloud, ok := cloud.(verifyClient); ok {
+		expected := newExpectedState()
+		expected.add(preview.Plan)
+		verification := &Verification{}
+		(&VerifyOptions{ProjectID: opts.ProjectID}).checkGrants(ctx, verification, verifyCloud, expected, preview.Plan.WorkerServiceAccount)
+		for _, grant := range verification.Grants {
+			if grant.Status != StatusMatches {
+				findings = append(findings, fmt.Sprintf("grant drift: %s as %s on %s: %s (%s)", grant.Member, grant.Role, grant.On, grant.Status, grant.Detail))
+			}
+		}
+	}
 	if len(findings) != 0 {
 		return nil, &ExportRefusal{InfraID: opts.InfraID, Version: opts.Version, Findings: findings}
 	}

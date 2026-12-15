@@ -76,8 +76,8 @@ working. GCP client construction is lazy and cached.
 The TUI requests cell-motion mouse reporting, which enables:
 
 - **Clickable sidebar**: left-click a row to select it (expandable rows also
-  toggle open/closed), click the panel to focus it. A colored strip on top of
-  each pane marks the active one (reverse-video vs faint); Tab switches focus.
+  toggle open/closed), click the panel to focus it. A colored rule on top of
+  each pane marks the active one (amber vs faint); Tab switches focus.
   Selection and scrolling
   stay keyboard-consistent (`reclampTreeOffset` keeps the clicked row visible).
 - **Draggable divider**: grab the separator between the sidebar and the panel

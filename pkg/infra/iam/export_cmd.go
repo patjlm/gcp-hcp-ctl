@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -62,10 +61,11 @@ The receipt format is identical to 'osd iam create' output; the file is the
 
 			// Resolve the OIDC issuer the same way create does; the resolved
 			// URL is used for the plan, which pins the contract content.
-			if err := resolveOIDCIssuerURLForExport(cmd.Context(), effective, discovery.NewResolver(), opts); err != nil {
+			issuer, err := discovery.ResolveInstallationIssuer(cmd.Context(), effective, opts.InfraID)
+			if err != nil {
 				return err
 			}
-			// Freeze the release early so the printed error is meaningful.
+			opts.OIDCIssuerURL = issuer
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -119,21 +119,6 @@ The receipt format is identical to 'osd iam create' output; the file is the
 	_ = cmd.Flags().MarkHidden("channel-group")
 	_ = cmd.Flags().MarkHidden("oidc-issuer-url")
 	return cmd
-}
-
-func resolveOIDCIssuerURLForExport(ctx context.Context, effective *config.Config, resolver *discovery.Resolver, opts *ExportOptions) error {
-	if opts.OIDCIssuerURL != "" {
-		return nil
-	}
-	info, err := resolver.Region(ctx, effective)
-	if err != nil {
-		return err
-	}
-	if info.OIDCIssuer == "" {
-		return discovery.EndpointRequiredError(discovery.KindOIDC, effective.Environment)
-	}
-	opts.OIDCIssuerURL = fmt.Sprintf("%s/%s", strings.TrimRight(info.OIDCIssuer, "/"), opts.InfraID)
-	return nil
 }
 
 func resolveVersion(ctx context.Context, platform *platformapi.Client, requested, channelGroup string) (string, error) {

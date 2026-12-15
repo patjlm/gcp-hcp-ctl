@@ -64,7 +64,11 @@ The JSON is exactly the --network-config-file input of 'osd cluster create'.`,
 	return cmd
 }
 
-func writeOutput(result *CreateOutput, path string) error {
+// WriteConfig serializes the network config JSON exactly as the network
+// create command emits it (2-space indent, trailing newline) and writes it to
+// path (0600), or to stdout when path is empty. Shared by the CLI export and
+// the TUI snapshot flow.
+func WriteConfig(result *CreateOutput, path string) error {
 	data, err := json.MarshalIndent(result, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to serialize result: %w", err)
@@ -78,4 +82,8 @@ func writeOutput(result *CreateOutput, path string) error {
 	}
 	_, err = os.Stdout.Write(data)
 	return err
+}
+
+func writeOutput(result *CreateOutput, path string) error {
+	return WriteConfig(result, path)
 }
