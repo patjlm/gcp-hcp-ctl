@@ -312,6 +312,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case preflightMsg:
+		if msg.gen != m.refreshGen {
+			return m, nil
+		}
 		m.loading = false
 		m.preflightRunning = false
 		m.preflightIAMNetwork = msg.opts.IAMConfigFile != ""
@@ -849,7 +852,7 @@ func (m model) handleActionKey(key string) (tea.Model, tea.Cmd) {
 			if m.preflightRunning {
 				return m, nil
 			}
-			return m, tea.Batch(tea.Sequence(func() tea.Msg { return preflightStartedMsg{} }, withBusy("running preflight checks…", runPreflightCmd(m.rt, preflight.Options{}))), m.spinner.Tick, m.noteStatus("running preflight…", false))
+			return m, tea.Batch(tea.Sequence(func() tea.Msg { return preflightStartedMsg{} }, withBusy("running preflight checks…", runPreflightCmd(m.rt, preflight.Options{}, m.refreshGen))), m.spinner.Tick, m.noteStatus("running preflight…", false))
 		}
 	case kindClustersGroup:
 		if key == "c" {

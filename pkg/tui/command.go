@@ -25,14 +25,14 @@ API, Platform Roles and RoleBindings, the GCP IAM (WIF) and network
 infrastructure of each installation (infra ID), and the installations
 discoverable in the selected project.
 
-Heavy flows (cluster/nodepool creation, IAM and network create/destroy) run
-through the identical 'osd' code paths in a suspended terminal, so confirmations
-and output are byte-for-byte what the CLI prints. Simple reads, patches and
-deletes are executed in-process against the same clients the CLI uses.
+Heavy flows (cluster/nodepool creation, IAM and network create/destroy,
+preflight) run as child 'osd' processes with stdout/stderr streamed into a
+blocking overlay (stdin closed). Simple reads, patches and deletes are
+executed in-process against the same clients the CLI uses.
 
-Keys: tab switches panes, arrows navigate, enter selects/expands, e edits,
-r selects the region, R refreshes, ? help, q quits. Destructive actions ask
-for confirmation.`,
+Keys: tab switches panes, arrows navigate, enter selects/expands, F refreshes
+this view, R refreshes everything, r selects the region, ? help, q quits.
+Destructive actions ask for typed confirmation.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {

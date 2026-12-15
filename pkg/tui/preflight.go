@@ -18,6 +18,7 @@ import (
 
 // preflightMsg carries the result of one in-process preflight run.
 type preflightMsg struct {
+	gen    int
 	report *preflight.Report
 	err    error
 	// opts is what was actually run, so the UI can offer "run again".
@@ -27,10 +28,10 @@ type preflightMsg struct {
 // runPreflightCmd executes the shared preflight engine in-process. The report
 // is returned directly (no subprocess/JSON hop), which keeps it the single
 // implementation shared with the CLI.
-func runPreflightCmd(rt *runtime, opts preflight.Options) tea.Cmd {
+func runPreflightCmd(rt *runtime, opts preflight.Options, gen int) tea.Cmd {
 	return func() tea.Msg {
 		if strings.TrimSpace(rt.cfg.Project) == "" {
-			return preflightMsg{err: fmt.Errorf("project is required (set one first)"), opts: opts}
+			return preflightMsg{gen: gen, err: fmt.Errorf("project is required (set one first)"), opts: opts}
 		}
 		clients := preflight.Clients{}
 		// Reuse warm ADC-backed clients when they exist; nil fields build on
@@ -47,7 +48,7 @@ func runPreflightCmd(rt *runtime, opts preflight.Options) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 		report, err := preflight.Run(ctx, rt.cfg, opts, io.Discard, clients)
-		return preflightMsg{report: report, err: err, opts: opts}
+		return preflightMsg{gen: gen, report: report, err: err, opts: opts}
 	}
 }
 
@@ -65,7 +66,7 @@ func openInstallationPreflightForm(m *model, inst *installation) {
 		opts := preflight.Options{IAMConfigFile: "snapshot", NetworkConfigFile: "snapshot"}
 		return tea.Sequence(
 			func() tea.Msg { return preflightStartedMsg{} },
-			withBusy("checking installation "+inst.ID, installationPreflightCmd(m.rt, inst, version, channelArg(values), opts)),
+			withBusy("checking installation "+inst.ID, installationPreflightCmd(m.rt, inst, version, channelArg(values), opts, m.refreshGen)),
 		)
 	})
 	m.mode = modeForm
@@ -74,18 +75,18 @@ func openInstallationPreflightForm(m *model, inst *installation) {
 // installationPreflightCmd exports the installation's IAM/network configs to a
 // temp directory, then runs the shared engine against them. The temp files
 // are removed when the run finishes; they are inputs to the check only.
-func installationPreflightCmd(rt *runtime, inst *installation, version, channel string, opts preflight.Options) tea.Cmd {
+func installationPreflightCmd(rt *runtime, inst *installation, version, channel string, opts preflight.Options, gen int) tea.Cmd {
 	return func() tea.Msg {
 		tmpDir, err := os.MkdirTemp("", "osd-preflight-*")
 		if err != nil {
-			return preflightMsg{err: fmt.Errorf("temp dir: %w", err), opts: opts}
+			return preflightMsg{gen: gen, err: fmt.Errorf("temp dir: %w", err), opts: opts}
 		}
 		defer func() { _ = os.RemoveAll(tmpDir) }()
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 		iamFile, netFile, err := exportInfraConfigs(ctx, rt, inst, tmpDir, version, channel)
 		if err != nil {
-			return preflightMsg{err: err, opts: opts}
+			return preflightMsg{gen: gen, err: err, opts: opts}
 		}
 		opts.IAMConfigFile = iamFile
 		opts.NetworkConfigFile = netFile
@@ -100,7 +101,7 @@ func installationPreflightCmd(rt *runtime, inst *installation, version, channel 
 			clients.Network = c
 		}
 		report, err := preflight.Run(ctx, rt.cfg, opts, io.Discard, clients)
-		return preflightMsg{report: report, err: err, opts: opts}
+		return preflightMsg{gen: gen, report: report, err: err, opts: opts}
 	}
 }
 
