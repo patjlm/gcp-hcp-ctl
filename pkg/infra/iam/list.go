@@ -31,7 +31,11 @@ func NewListCommand(effective *config.Config) *cobra.Command {
 
 Sources: platform API clusters and GCP IAM (component service accounts,
 WIF pools, project custom roles). Network artifacts are not probed; see
-osd network list for the network side.`,
+osd network list for the network side.
+
+Output formats: text prints the per-install summary table; json and yaml
+print one list of infra IDs, each with its sources and the raw resources
+discovered for it (kind, region, name, raw API object).`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			project, _ := cmd.Flags().GetString("project")
@@ -62,8 +66,10 @@ osd network list for the network side.`,
 			for _, problem := range result.Problems {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", problem)
 			}
-			if output.ParseFormat(outputFmt) != output.FormatText {
-				return output.PrintJSON(cmd.OutOrStdout(), result.Installations)
+			if format := output.ParseFormat(outputFmt); format != output.FormatText {
+				// JSON/YAML print the discovered installations, each with the
+				// resources found for it, not the table's one-line summary.
+				return installations.PrintInstallations(cmd.OutOrStdout(), format, result.Installations)
 			}
 			if len(result.Installations) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "No installations discovered in this project.")

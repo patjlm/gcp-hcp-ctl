@@ -40,7 +40,11 @@ Sources: platform API clusters, GCP network resources (networks globally;
 subnets and routers across every region). The region is read from the
 artifacts that carry it; the REGION column is empty when no regional
 artifact was found. IAM artifacts are not probed; see osd iam list for
-the IAM side.`,
+the IAM side.
+
+Output formats: text prints the per-install summary table; json and yaml
+print one list of infra IDs, each with its sources and the raw resources
+discovered for it (kind, region, name, raw API object).`,
 		Args: cobra.NoArgs,
 		// No --region validation here; networks are global and subnets/routers
 		// degrade to a warning when region is unset. Run the root hook only.
@@ -57,8 +61,10 @@ the IAM side.`,
 			}
 
 			ctx := cmd.Context()
-			// Network discovery is regionless (aggregated lists); --region is
-			// still accepted for the platform API endpoint resolution below.
+			region := effective.Region
+			// Network discovery is regionless (aggregated lists); --region
+			// filters the result to that region (plus unattributed installs)
+			// and anchors the platform API endpoint resolution below.
 			netProbe := func() (installations.NetworkClient, error) {
 				return networking.NewProjectClient(ctx, project)
 			}
@@ -80,13 +86,24 @@ the IAM side.`,
 
 			discoveryInput := installations.NewProbeInput(nil, netProbe, clusters)
 			result := installations.DiscoverNetwork(ctx, discoveryInput)
+			var hidden int
+			result, hidden = installations.FilterByRegion(result, region)
+			if hidden > 0 {
+				fmt.Fprintf(cmd.ErrOrStderr(), "note: hiding %d installation(s) attributed to other regions (unset --region to see all)\n", hidden)
+			}
 			for _, problem := range result.Problems {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", problem)
 			}
-			if output.ParseFormat(outputFmt) != output.FormatText {
-				return output.PrintJSON(cmd.OutOrStdout(), result.Installations)
+			if format := output.ParseFormat(outputFmt); format != output.FormatText {
+				// JSON/YAML print the discovered installations, each with the
+				// resources found for it, not the table's one-line summary.
+				return installations.PrintInstallations(cmd.OutOrStdout(), format, result.Installations)
 			}
 			if len(result.Installations) == 0 {
+				if hidden > 0 {
+					fmt.Fprintf(cmd.OutOrStdout(), "No installations attributed to region %q; %d in other region(s) hidden (unset --region to see all).\n", region, hidden)
+					return nil
+				}
 				fmt.Fprintln(cmd.OutOrStdout(), "No installations discovered in this project.")
 				return nil
 			}

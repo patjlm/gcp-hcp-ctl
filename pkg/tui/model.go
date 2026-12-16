@@ -14,7 +14,6 @@ import (
 
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/cluster"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
-	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/nodepool"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/preflight"
 )
@@ -113,17 +112,9 @@ type model struct {
 	refreshGen     int // generation counter; async refresh results from older generations are discarded
 
 	// installationDetails caches the on-demand live views per infra ID (network
-	// verify lines and live subnet details; ownership manifests for guest IAM).
-	sainfo       map[string][]string
-	sainfoErr    map[string]error
-	ownership    map[string]*iam.TeardownManifest
-	ownershipErr map[string]error
-	// ownershipInflight marks background ownership discoveries in flight
-	ownershipInflight map[string]bool
-	netInfo           map[string]netInfoState
-	netInfoErr        map[string]error
-	netInfoInflight   map[string]bool
-
+	// verify lines and subnet details).
+	sainfo            map[string][]string
+	sainfoErr         map[string]error
 	regions           []string
 	regionsErr        error
 	regionSel         int
@@ -155,21 +146,15 @@ func newModel(rt *runtime, cfg *config.Config) model {
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
 	return model{
-		rt:                rt,
-		cfg:               cfg,
-		vp:                viewport.New(),
-		spinner:           sp,
-		detailView:        "text",
-		loading:           true,
-		poolsByCluster:    map[string][]*gcpv1.NodePool{},
-		sainfo:            map[string][]string{},
-		sainfoErr:         map[string]error{},
-		ownership:         map[string]*iam.TeardownManifest{},
-		ownershipErr:      map[string]error{},
-		ownershipInflight: map[string]bool{},
-		netInfo:           map[string]netInfoState{},
-		netInfoErr:        map[string]error{},
-		netInfoInflight:   map[string]bool{},
+		rt:             rt,
+		cfg:            cfg,
+		vp:             viewport.New(),
+		spinner:        sp,
+		detailView:     "text",
+		loading:        true,
+		poolsByCluster: map[string][]*gcpv1.NodePool{},
+		sainfo:         map[string][]string{},
+		sainfoErr:      map[string]error{},
 	}
 }
 

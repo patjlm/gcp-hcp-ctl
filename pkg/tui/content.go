@@ -7,18 +7,21 @@ import (
 	"strings"
 	"time"
 
+	computev1 "google.golang.org/api/compute/v1"
+
 	"sigs.k8s.io/yaml"
 
 	"charm.land/lipgloss/v2"
 
 	"github.com/charmbracelet/x/ansi"
 
+	iamv1 "google.golang.org/api/iam/v1"
+
 	gcpv1 "github.com/openshift-online/gecko/platform-api/api/public/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/cluster"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/discovery"
-	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/nodepool"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/output"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/rolebinding"
@@ -594,6 +597,188 @@ func renderInfraSummary(m model) string {
 	return b.String()
 }
 
+// creationDate renders an API creationTimestamp as YYYY-MM-DD, or "" if absent.
+func creationDate(ts string) string {
+	if t, err := time.Parse(time.RFC3339, ts); err == nil {
+		return t.Format("2006-01-02")
+	}
+	return ""
+}
+
+// natDetail renders NAT specifics for the DETAIL column: type and source ranges.
+func natDetail(nat *computev1.RouterNat) string {
+	sources := map[string]bool{}
+	for _, sn := range nat.Subnetworks {
+		for _, ipRange := range sn.SourceIpRangesToNat {
+			sources[ipRange] = true
+		}
+	}
+	srcKeys := make([]string, 0, len(sources))
+	for k := range sources {
+		srcKeys = append(srcKeys, k)
+	}
+	sort.Strings(srcKeys)
+	line := nat.Type
+	if len(srcKeys) > 0 {
+		line += " source=" + strings.Join(srcKeys, ",")
+	} else if nat.SourceSubnetworkIpRangesToNat != "" {
+		line += " source=" + nat.SourceSubnetworkIpRangesToNat
+	}
+	if nat.NatIpAllocateOption == "MANUAL_ONLY" && len(nat.NatIps) > 0 {
+		line += " ips=" + strings.Join(nat.NatIps, ",")
+	}
+	return strings.TrimSpace(line)
+}
+
+// regionCell picks the region cell for a regional artifact; flags a mismatch
+// with the configured baseline region in red.
+func regionCell(m model, region string) string {
+	if region == "" {
+		return "-"
+	}
+	cfgRegion := ""
+	if m.cfg != nil {
+		cfgRegion = m.cfg.Region
+	}
+	if cfgRegion != "" && !strings.EqualFold(region, cfgRegion) {
+		return errorInline.Render(region)
+	}
+	return region
+}
+
+// resourceTable renders one of the two artifact tables (IAM, Network).
+func resourceTable(m model, headers []string, rows [][]string) string {
+	if len(rows) == 0 {
+		return muted.Render("  <none>\n")
+	}
+	return table(headers, rows, m.contentWidth()-6)
+}
+
+// iamSection renders the discovery dataset's IAM half as a table: service
+// accounts, WIF pools and custom roles with their useful fields. Everything
+// shown is a resource stamped or named for this installation — nothing else.
+func iamSection(m model, inst *installation, b *strings.Builder) {
+	rows := [][]string{}
+	for _, r := range inst.Resources {
+		switch r.Kind {
+		case "service-account":
+			sa, ok := r.Item.(*iamv1.ServiceAccount)
+			if !ok {
+				continue
+			}
+			comp := ""
+			local := sa.Email
+			if at := strings.IndexByte(local, '@'); at > 0 {
+				local = local[:at]
+			}
+			if strings.HasPrefix(local, inst.ID+"-") {
+				comp = strings.TrimPrefix(local, inst.ID+"-")
+			}
+			rows = append(rows, []string{"service-account", sa.Email, comp})
+		case "pool":
+			pool, ok := r.Item.(*iamv1.WorkloadIdentityPool)
+			if !ok {
+				continue
+			}
+			id := pool.Name
+			if i := strings.LastIndex(id, "/"); i >= 0 {
+				id = id[i+1:]
+			}
+			rows = append(rows, []string{"pool", id, pool.State})
+		case "custom-role":
+			role, ok := r.Item.(*iamv1.Role)
+			if !ok {
+				continue
+			}
+			id := role.Name
+			if i := strings.LastIndex(id, "/roles/"); i >= 0 {
+				id = id[i+len("/roles/"):]
+			} else if i := strings.LastIndex(id, "/"); i >= 0 {
+				id = id[i+1:]
+			}
+			detail := fmt.Sprintf("%d permissions", len(role.IncludedPermissions))
+			if role.Stage != "" {
+				detail += " " + strings.ToLower(role.Stage)
+			}
+			rows = append(rows, []string{"custom-role", id, detail})
+		}
+	}
+	b.WriteString(resourceTable(m, []string{"KIND", "NAME", "DETAIL"}, rows))
+}
+
+// networkSection renders the discovery dataset's network half as a table —
+// the same data 'osd network list' shows, nothing else. Router and NAT rows
+// appear only when egress is configured (a router with at least one NAT).
+// Regions differing from the baseline context region are flagged in red.
+func networkSection(m model, inst *installation, b *strings.Builder) {
+	var rows [][]string
+	mismatch := false
+	cfgRegion := ""
+	if m.cfg != nil {
+		cfgRegion = m.cfg.Region
+	}
+	noteMismatch := func(region string) {
+		if region != "" && cfgRegion != "" && !strings.EqualFold(region, cfgRegion) {
+			mismatch = true
+		}
+	}
+	var natRouters []*computev1.Router
+	natRouterRegions := map[*computev1.Router]string{}
+	for _, r := range inst.Resources {
+		switch r.Kind {
+		case "network":
+			net, ok := r.Item.(*computev1.Network)
+			if !ok {
+				continue
+			}
+			detail := ""
+			if d := creationDate(net.CreationTimestamp); d != "" {
+				detail = "created " + d
+			}
+			rows = append(rows, []string{"network", net.Name, "-", detail})
+		case "subnet":
+			s, ok := r.Item.(*computev1.Subnetwork)
+			if !ok {
+				continue
+			}
+			region := r.Region
+			if region == "" {
+				region = regionFromSelfLink(s.Region)
+			}
+			rows = append(rows, []string{"subnet", s.Name, regionCell(m, region), s.IpCidrRange + " PrivateGoogleAccess=" + fmt.Sprintf("%v", s.PrivateIpGoogleAccess)})
+			noteMismatch(region)
+		case "router":
+			rt, ok := r.Item.(*computev1.Router)
+			if !ok {
+				continue
+			}
+			region := r.Region
+			if region == "" {
+				region = regionFromSelfLink(rt.Region)
+			}
+			noteMismatch(region)
+			natRouterRegions[rt] = region
+			if len(rt.Nats) > 0 {
+				natRouters = append(natRouters, rt)
+			}
+		}
+	}
+	for _, rt := range natRouters {
+		row := []string{"router", rt.Name, regionCell(m, natRouterRegions[rt]), ""}
+		if d := creationDate(rt.CreationTimestamp); d != "" {
+			row[3] = "created " + d
+		}
+		rows = append(rows, row)
+		for _, nat := range rt.Nats {
+			rows = append(rows, []string{"nat", nat.Name, "-", natDetail(nat)})
+		}
+	}
+	b.WriteString(resourceTable(m, []string{"KIND", "NAME", "REGION", "DETAIL"}, rows))
+	if mismatch {
+		b.WriteString(muted.Render(fmt.Sprintf("  note: region ≠ context region (%s)\n", cfgRegion)))
+	}
+}
+
 func renderInstallationDetail(m model, inst *installation) string {
 	if inst == nil {
 		return ""
@@ -619,46 +804,11 @@ func renderInstallationDetail(m model, inst *installation) string {
 
 	b.WriteString("\n")
 	b.WriteString(section("IAM", ""))
-	if manifest, ok := m.ownership[inst.ID]; ok {
-		b.WriteString(renderOwnership(manifest))
-	} else if err, ok := m.ownershipErr[inst.ID]; ok {
-		b.WriteString(errorInline.Render(fmt.Sprintf("ownership discovery failed: %v\n", err)))
-		b.WriteString(muted.Render("  press F to retry\n"))
-	} else {
-		b.WriteString(muted.Render("  <not loaded>\n"))
-	}
+	iamSection(m, inst, &b)
 
 	b.WriteString("\n")
 	b.WriteString(section("Network", ""))
-	b.WriteString(fieldRows([][2]string{
-		{"Network", inst.ID + "-network"},
-		{"Subnet", inst.ID + "-subnet"},
-		{"Router", inst.ID + "-router"},
-		{"NAT", inst.ID + "-nat"},
-	}))
-	b.WriteString(section("Network (live)", ""))
-	if info, ok := m.netInfo[inst.ID]; ok {
-		region := info.Region
-		switch {
-		case region == "":
-			region = "unknown"
-		case m.cfg.Region == "":
-			region = region + muted.Render("  (no baseline region set)")
-		case strings.EqualFold(region, m.cfg.Region):
-		default:
-			region = errorInline.Render(region) + muted.Render(" (≠ context region "+m.cfg.Region+")")
-		}
-		b.WriteString(fieldRows([][2]string{
-			{"Region", region},
-			{"Subnet", info.Name + "   CIDR " + info.CIDR},
-			{"Private Google Access", fmt.Sprintf("%v", info.PrivateGoogleAccess)},
-		}))
-	} else if err, ok := m.netInfoErr[inst.ID]; ok {
-		b.WriteString(errorInline.Render(fmt.Sprintf("  %v\n", err)))
-		b.WriteString(muted.Render("  press F to retry\n"))
-	} else {
-		b.WriteString(muted.Render("  <loading…>\n"))
-	}
+	networkSection(m, inst, &b)
 	if state, ok := m.sainfo["net/"+inst.ID]; ok {
 		b.WriteString(section("Verify (live)", ""))
 		for _, line := range state {
@@ -671,60 +821,6 @@ func renderInstallationDetail(m model, inst *installation) string {
 	b.WriteString("\n")
 	b.WriteString(preflightSection(m))
 
-	return b.String()
-}
-
-// renderOwnership renders the DiscoverTeardown manifest: everything GCP can
-// attribute to this installation, from the infra ID alone.
-func renderOwnership(manifest *iam.TeardownManifest) string {
-	var b strings.Builder
-	b.WriteString(section("Ownership (discovered on GCP)", ""))
-	field := func(name string, values []string) {
-		if len(values) == 0 {
-			fmt.Fprintf(&b, "  %-22s none\n", name+":")
-			return
-		}
-		for i, v := range values {
-			if i == 0 {
-				fmt.Fprintf(&b, "  %-22s %s\n", name+":", v)
-			} else {
-				fmt.Fprintf(&b, "  %-22s %s\n", "", v)
-			}
-		}
-	}
-	field("Custom roles", manifest.Roles)
-	field("Tombstoned roles", manifest.TombstonedRoles)
-	field("Service accounts", manifest.ServiceAccounts)
-	pools := []string{}
-	for _, pool := range manifest.Pools {
-		providers := strings.Join(pool.Providers, ", ")
-		if providers == "" {
-			pools = append(pools, pool.ID)
-		} else {
-			pools = append(pools, fmt.Sprintf("%s (providers: %s)", pool.ID, providers))
-		}
-	}
-	field("WIF pools", pools)
-	field("Tombstoned pools", manifest.TombstonedPools)
-	bindingRoles := []string{}
-	for _, binding := range manifest.ProjectBindings {
-		roleID := binding.Role
-		if i := strings.LastIndex(roleID, "/roles/"); i >= 0 {
-			roleID = roleID[i+len("/roles/"):]
-		}
-		bindingRoles = append(bindingRoles, fmt.Sprintf("%s → %d member(s)", roleID, len(binding.Members)))
-	}
-	field("Project bindings", bindingRoles)
-	field("Worker actAs members", manifest.WorkerGrantMembers)
-	if len(manifest.Unconfirmed) > 0 {
-		b.WriteString(section("Unconfirmed (never removed)", ""))
-		for _, u := range manifest.Unconfirmed {
-			fmt.Fprintf(&b, "  %s %s — %s\n", u.Kind, u.ID, u.Detail)
-		}
-	}
-	if manifest.Empty() {
-		b.WriteString(emptyStateStyle.Render("  nothing discovered for this infra ID\n"))
-	}
 	return b.String()
 }
 

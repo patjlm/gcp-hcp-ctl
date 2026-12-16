@@ -433,9 +433,17 @@ region of each infra ID (each probes only its own domain, regionless),
 
 ```bash
 # List installations in the project (IAM and network halves;
-# network list reports the region of each infra ID)
+# network list reports the region of each infra ID).
+# osd network list --region <r> filters to that region plus installs whose
+# region cannot be determined (e.g. global network artifacts only);
+# hidden installs are reported on stderr
 osd iam list
 osd network list
+
+# Full data: json/yaml print one list of infra IDs, each with its sources and
+# the raw resources discovered for it (kind, name, raw API object)
+osd iam list -o yaml
+osd network list -o yaml
 
 # Export the IAM receipt of an existing, fully converged installation
 # (read-only; refuses to export unless every resource matches the plan)

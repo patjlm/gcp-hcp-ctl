@@ -16,7 +16,6 @@ import (
 	gcpv1 "github.com/openshift-online/gecko/platform-api/api/public/v1"
 
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
-	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/preflight"
 )
 
@@ -198,17 +197,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.regionsErr = msg.regionsErr
 		m.discoveryProblems = msg.discoveryProblems
 		m.errs = msg.errs
-		m.ownership = map[string]*iam.TeardownManifest{}
-		m.ownershipErr = map[string]error{}
-		m.ownershipInflight = map[string]bool{}
 		m.sainfo = map[string][]string{}
 		m.sainfoErr = map[string]error{}
-		m.netInfo = map[string]netInfoState{}
-		m.netInfoErr = map[string]error{}
-		m.netInfoInflight = map[string]bool{}
 		m.rebuildTree()
 		m.syncContent()
-		return m, m.maybeLoadInstallationDetails()
+		return m, nil
 
 	case refreshClustersMsg:
 		if msg.gen != m.refreshGen {
@@ -419,33 +412,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case ownershipMsg:
-		m.ownershipInflight[msg.id] = false
-		var note tea.Cmd
-		if msg.err != nil {
-			m.ownershipErr[msg.id] = msg.err
-			delete(m.ownership, msg.id)
-			note = m.noteStatus(fmt.Sprintf("ownership discovery failed: %v", msg.err), true)
-		} else {
-			m.ownership[msg.id] = msg.manifest
-			delete(m.ownershipErr, msg.id)
-			note = m.noteStatus("ownership loaded for "+msg.id, false)
-		}
-		m.syncContent()
-		return m, note
-
-	case netInfoMsg:
-		m.netInfoInflight[msg.id] = false
-		if msg.err != nil {
-			m.netInfoErr[msg.id] = msg.err
-			delete(m.netInfo, msg.id)
-		} else {
-			m.netInfo[msg.id] = msg.state
-			delete(m.netInfoErr, msg.id)
-		}
-		m.syncContent()
-		return m, nil
-
 	case netStateMsg:
 		key := "net/" + msg.id
 		var note tea.Cmd
@@ -560,7 +526,7 @@ func (m model) handleWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 			m.moveSelection(wheelStep)
 		}
 		m.syncContent()
-		return m, m.maybeLoadInstallationDetails()
+		return m, nil
 	}
 	if up {
 		m.vp.ScrollUp(wheelStep)
@@ -613,7 +579,7 @@ func (m model) handleClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 		m.reclampTreeOffset()
 	}
 	m.syncContent()
-	return m, m.maybeLoadInstallationDetails()
+	return m, nil
 }
 
 // handlePaste inserts bracketed-paste text into the focused form field or the
@@ -773,7 +739,7 @@ func (m model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.focus == focusSidebar {
 			m.moveSelection(-1)
 			m.syncContent()
-			return m, m.maybeLoadInstallationDetails()
+			return m, nil
 		}
 		m.vp.ScrollUp(1)
 		return m, nil
@@ -781,7 +747,7 @@ func (m model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.focus == focusSidebar {
 			m.moveSelection(1)
 			m.syncContent()
-			return m, m.maybeLoadInstallationDetails()
+			return m, nil
 		}
 		m.vp.ScrollDown(1)
 		return m, nil
@@ -789,7 +755,7 @@ func (m model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.focus == focusSidebar {
 			m.moveSelection(-max(1, m.bodyHeight()/2))
 			m.syncContent()
-			return m, m.maybeLoadInstallationDetails()
+			return m, nil
 		}
 		m.vp.HalfPageUp()
 		return m, nil
@@ -797,7 +763,7 @@ func (m model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.focus == focusSidebar {
 			m.moveSelection(max(1, m.bodyHeight()/2))
 			m.syncContent()
-			return m, m.maybeLoadInstallationDetails()
+			return m, nil
 		}
 		m.vp.HalfPageDown()
 		return m, nil
@@ -805,14 +771,14 @@ func (m model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.focus == focusSidebar {
 			m.collapseSelected()
 			m.syncContent()
-			return m, m.maybeLoadInstallationDetails()
+			return m, nil
 		}
 		return m, nil
 	case "right", "l":
 		if m.focus == focusSidebar {
 			m.expandSelected()
 			m.syncContent()
-			return m, m.maybeLoadInstallationDetails()
+			return m, nil
 		}
 		return m, nil
 	case "home", "g":
@@ -820,7 +786,7 @@ func (m model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.selected = 0
 			m.reclampTreeOffset()
 			m.syncContent()
-			return m, m.maybeLoadInstallationDetails()
+			return m, nil
 		}
 		m.vp.GotoTop()
 		return m, nil
@@ -830,7 +796,7 @@ func (m model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.selected = len(rows) - 1
 			m.reclampTreeOffset()
 			m.syncContent()
-			return m, m.maybeLoadInstallationDetails()
+			return m, nil
 		}
 		m.vp.GotoBottom()
 		return m, nil
@@ -1036,16 +1002,7 @@ func (m *model) refreshView() tea.Cmd {
 	case kindPermissionsGroup, kindPlatformGroup, kindRolesGroup, kindRole, kindRoleBindingsGroup, kindRoleBinding, kindPlatformRolesGroup, kindPlatformRole:
 		return tea.Batch(withBusy("refreshing permissions…", refreshRBACCmd(m.rt, m.refreshGen)), m.spinner.Tick)
 	case kindInfra, kindInstallation:
-		if n.inst != nil {
-			id := n.inst.ID
-			delete(m.ownership, id)
-			delete(m.ownershipErr, id)
-			delete(m.netInfo, id)
-			delete(m.netInfoErr, id)
-			m.ownershipInflight[id] = false
-			m.netInfoInflight[id] = false
-		}
-		return tea.Batch(withBusy("refreshing installations…", refreshInstallationsCmd(m.rt, m.clusters, m.refreshGen)), m.spinner.Tick, freshNote("installations refreshed"), m.maybeLoadInstallationDetails())
+		return tea.Batch(withBusy("refreshing installations…", refreshInstallationsCmd(m.rt, m.clusters, m.refreshGen)), m.spinner.Tick, freshNote("installations refreshed"))
 	default:
 		return nil
 	}
@@ -1110,64 +1067,6 @@ func (m *model) moveSelection(delta int) {
 		m.selected = len(rows) - 1
 	}
 	m.reclampTreeOffset()
-}
-
-// maybeLoadNetInfo fires a background subnet lookup for the selected
-// installation when its details are neither cached, errored nor in flight.
-func (m *model) maybeLoadNetInfo() tea.Cmd {
-	n := m.selectedNode()
-	if n == nil || n.kind != kindInstallation || n.inst == nil {
-		return nil
-	}
-	id := n.inst.ID
-	if _, ok := m.netInfo[id]; ok {
-		return nil
-	}
-	if _, ok := m.netInfoErr[id]; ok {
-		return nil
-	}
-	if m.netInfoInflight[id] {
-		return nil
-	}
-	m.netInfoInflight[id] = true
-	return netInfoCmd(m.rt, id, n.inst.Region)
-}
-
-// maybeLoadInstallationDetails fires background loads for both live halves
-// of the selected installation (ownership manifest and subnet info).
-func (m *model) maybeLoadInstallationDetails() tea.Cmd {
-	own := m.maybeLoadOwnership()
-	net := m.maybeLoadNetInfo()
-	switch {
-	case own != nil && net != nil:
-		return tea.Batch(own, net)
-	case own != nil:
-		return own
-	default:
-		return net
-	}
-}
-
-// maybeLoadOwnership fires a background DiscoverTeardown for the selected
-// installation when its manifest is neither cached, errored nor in flight.
-// The result lands as ownershipMsg; nothing blocks the UI.
-func (m *model) maybeLoadOwnership() tea.Cmd {
-	n := m.selectedNode()
-	if n == nil || n.kind != kindInstallation || n.inst == nil {
-		return nil
-	}
-	id := n.inst.ID
-	if _, ok := m.ownership[id]; ok {
-		return nil
-	}
-	if _, ok := m.ownershipErr[id]; ok {
-		return nil
-	}
-	if m.ownershipInflight[id] {
-		return nil
-	}
-	m.ownershipInflight[id] = true
-	return tea.Batch(m.noteStatus("discovering ownership…", false), loadOwnershipCmd(m.rt, id))
 }
 
 // syncContent re-renders the detail panel and restores scroll position bounds.
@@ -1293,12 +1192,6 @@ func (m *model) applyContext(project, region string) {
 	m.installations = nil
 	m.sainfo = map[string][]string{}
 	m.sainfoErr = map[string]error{}
-	m.ownership = map[string]*iam.TeardownManifest{}
-	m.ownershipErr = map[string]error{}
-	m.ownershipInflight = map[string]bool{}
-	m.netInfo = map[string]netInfoState{}
-	m.netInfoErr = map[string]error{}
-	m.netInfoInflight = map[string]bool{}
 	m.errs = sectionErr{}
 	m.discoveryProblems = nil
 	m.preflightReport = nil

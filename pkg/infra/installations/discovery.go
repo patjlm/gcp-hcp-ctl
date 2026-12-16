@@ -6,8 +6,11 @@ package installations
 import (
 	"context"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
+
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/output"
 
 	computev1 "google.golang.org/api/compute/v1"
 	iamv1 "google.golang.org/api/iam/v1"
@@ -16,13 +19,15 @@ import (
 )
 
 // Installation is one infra ID discoverable in the project, with the sources
-// that reported it (clusters via the platform API, GCP probes otherwise) and
-// the region, when it can be determined (cluster spec or the subnets/routers
-// that carry the infra ID).
+// that reported it (clusters via the platform API, GCP probes otherwise), the
+// region (when determined from cluster spec or the subnets/routers carrying
+// the infra ID) and the raw resources found for it. JSON/YAML consumers get
+// the raw API objects via Resources.
 type Installation struct {
-	ID      string
-	Region  string
-	Sources []string
+	ID        string               `json:"id"`
+	Region    string               `json:"region"`
+	Sources   []string             `json:"sources"`
+	Resources []DiscoveredResource `json:"resources"`
 }
 
 // Client is the read seam discover uses; *gcpiam.Client satisfies it.
@@ -32,9 +37,20 @@ type Client interface {
 	ListProjectRoles(ctx context.Context) ([]*iamv1.Role, error)
 }
 
-// DiscoveryResult carries the found installations plus per-probe problems.
-// A probe failure is reported, never hidden: an empty list never
-// masquerades as an empty project.
+// DiscoveredResource is one cloud resource found by a probe, with its kind,
+// region (empty for global artifacts), name and the raw API object. Resources
+// are always part of their parent Installation (the infra ID is the parent's
+// ID), so attribution is not repeated here.
+type DiscoveredResource struct {
+	Kind   string      `json:"kind"` // cluster, network, subnet, router, service-account, pool, custom-role
+	Region string      `json:"region,omitempty"`
+	Name   string      `json:"name"`
+	Item   interface{} `json:"item"`
+}
+
+// DiscoveryResult carries the found installations (each with its discovered
+// resources) and the per-probe problems. A probe failure is reported, never
+// hidden: an empty list never masquerades as an empty project.
 type DiscoveryResult struct {
 	Installations []Installation
 	Problems      []string
@@ -114,6 +130,7 @@ func discover(ctx context.Context, in Input, iamProbe, netProbe bool) DiscoveryR
 	sources := map[string][]string{}
 	regionSet := map[string]string{}
 	var problems []string
+	resources := map[string][]DiscoveredResource{}
 	add := func(id, source string) {
 		if !ValidInfraID(id) || containsString(sources[id], source) {
 			return
@@ -128,11 +145,20 @@ func discover(ctx context.Context, in Input, iamProbe, netProbe bool) DiscoveryR
 			regionSet[id] = region
 		}
 	}
+	addResource := func(kind, infraID, region, name string, item interface{}) {
+		if !ValidInfraID(infraID) {
+			return
+		}
+		resources[infraID] = append(resources[infraID], DiscoveredResource{Kind: kind, Region: region, Name: name, Item: item})
+	}
 	for _, c := range in.Clusters {
 		add(c.Spec.InfraID, "cluster:"+c.Name)
+		region := ""
 		if gcp := c.Spec.Platform.GCP; gcp != nil {
+			region = gcp.Region
 			setRegion(c.Spec.InfraID, gcp.Region)
 		}
+		addResource("cluster", c.Spec.InfraID, region, c.Name, c)
 	}
 	if netProbe && in.Network != nil {
 		if networks, err := in.Network.ListNetworks(ctx); err != nil {
@@ -141,6 +167,7 @@ func discover(ctx context.Context, in Input, iamProbe, netProbe bool) DiscoveryR
 			for _, network := range networks {
 				if id, ok := strings.CutSuffix(network.Name, "-network"); ok && ValidInfraID(id) {
 					add(id, "network:networks")
+					addResource("network", id, "", network.Name, network)
 				}
 			}
 		}
@@ -152,6 +179,7 @@ func discover(ctx context.Context, in Input, iamProbe, netProbe bool) DiscoveryR
 					if id, ok := strings.CutSuffix(subnet.Name, "-subnet"); ok && ValidInfraID(id) {
 						add(id, "network:subnets")
 						setRegion(id, region)
+						addResource("subnet", id, region, subnet.Name, subnet)
 					}
 				}
 			}
@@ -164,6 +192,7 @@ func discover(ctx context.Context, in Input, iamProbe, netProbe bool) DiscoveryR
 					if id, ok := strings.CutSuffix(router.Name, "-router"); ok && ValidInfraID(id) {
 						add(id, "network:routers")
 						setRegion(id, region)
+						addResource("router", id, region, router.Name, router)
 					}
 				}
 			}
@@ -188,6 +217,7 @@ func discover(ctx context.Context, in Input, iamProbe, netProbe bool) DiscoveryR
 			for _, sa := range accounts {
 				for _, id := range Stamp(sa.DisplayName, sa.Description) {
 					add(id, "iam:service-accounts")
+					addResource("service-account", id, "", sa.Email, sa)
 				}
 			}
 		}
@@ -200,6 +230,7 @@ func discover(ctx context.Context, in Input, iamProbe, netProbe bool) DiscoveryR
 				}
 				for _, id := range Stamp(pool.DisplayName, pool.Description) {
 					add(id, "iam:pools")
+					addResource("pool", id, "", pool.Name, pool)
 				}
 			}
 		}
@@ -212,6 +243,7 @@ func discover(ctx context.Context, in Input, iamProbe, netProbe bool) DiscoveryR
 				}
 				for _, id := range Stamp(role.Title, role.Description) {
 					add(id, "iam:custom-roles")
+					addResource("custom-role", id, "", role.Name, role)
 				}
 			}
 		}
@@ -220,7 +252,17 @@ func discover(ctx context.Context, in Input, iamProbe, netProbe bool) DiscoveryR
 	out := make([]Installation, 0, len(sources))
 	for id, srcs := range sources {
 		sort.Strings(srcs)
-		out = append(out, Installation{ID: id, Region: regionSet[id], Sources: srcs})
+		res := resources[id]
+		if res == nil {
+			res = []DiscoveredResource{}
+		}
+		sort.Slice(res, func(i, j int) bool {
+			if res[i].Kind != res[j].Kind {
+				return res[i].Kind < res[j].Kind
+			}
+			return res[i].Name < res[j].Name
+		})
+		out = append(out, Installation{ID: id, Region: regionSet[id], Sources: srcs, Resources: res})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return DiscoveryResult{Installations: out, Problems: problems}
@@ -287,4 +329,36 @@ func containsString(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// FilterByRegion keeps the installations attributed to region plus those with
+// no region determinable (global network artifacts only), and drops the rest.
+// Problems are preserved. The second return value is how many installations
+// were hidden. With an empty region it is the identity.
+func FilterByRegion(in DiscoveryResult, region string) (DiscoveryResult, int) {
+	region = strings.TrimSpace(region)
+	if region == "" {
+		return in, 0
+	}
+	kept := make([]Installation, 0, len(in.Installations))
+	hidden := 0
+	for _, inst := range in.Installations {
+		if inst.Region == "" || inst.Region == region {
+			kept = append(kept, inst)
+		} else {
+			hidden++
+		}
+	}
+	in.Installations = kept
+	return in, hidden
+}
+
+// PrintInstallations writes the discovered installations as JSON or YAML —
+// one list, each entry carrying the installation and the resources found for
+// it. Text is not supported here; callers render the text table themselves.
+func PrintInstallations(w io.Writer, format output.Format, installations []Installation) error {
+	if format == output.FormatYAML {
+		return output.PrintResourceYAML(w, installations)
+	}
+	return output.PrintJSON(w, installations)
 }

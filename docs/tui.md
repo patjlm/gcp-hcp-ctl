@@ -146,7 +146,7 @@ file. `v` cycles `text → yaml → json`.
 ## Wait popup
 
 Long synchronous remote actions — the initial project load, `R` refresh,
-switching project context, discovering installation ownership, verifying the
+switching project context, verifying the
 network, and the preflight engine — run behind a small
 wait-wheel popup (`Working…` + the current action). It closes automatically
 and the result renders inline. `esc` dismisses the popup; the action keeps
@@ -227,15 +227,17 @@ network infrastructure — the actions on the entry apply to whichever exists:
 - `F` refresh the current view only (`R` refreshes everything): on a cluster
   it reloads the cluster and its nodepools, on a nodepool just that nodepool,
   on a permissions view the Roles/RoleBindings/PlatformRoles, on an
-  installation the installation discovery plus its ownership manifest and
-  live network details. Installation retry after a failed auto-load is `F`.
-- the live network section is always shown (no key): subnet CIDR, Private
-  Google Access, and the subnet's region — read from the installation's
-  attributed region (aggregated discovery), falling back to the TUI's
-  `--region` only when the installation cannot be attributed; rendered in red
-  only when a baseline context region is set and differs. It auto-loads with
-  the ownership manifest; failures show inline with a hint to press `F` to
-  retry.
+  installation the installation discovery (both artifact tables re-render).
+- the IAM and Network sections are always shown (no key) and are derived
+  from exactly the refresh dataset 'osd iam list' / 'osd network list' show —
+  no extra API calls. Each is a table of the installation's resources:
+  - IAM: service accounts (component derived from the email), WIF pools
+    (state), custom roles (permission count + stage)
+  - Network: network (creation date), subnet (region, CIDR, Private Google
+    Access), router and NAT only when egress is configured (NAT shows its
+    type and NATed source ranges)
+  Regions differing from a set baseline context region are flagged in red;
+  nothing is fetched on selection.
 - `v` verify — network (direct; subnet↔network + Private Google Access) and,
   when a cluster pins the contract, IAM (`osd iam verify <cluster>`, suspended)
 - `I` / `N` destroy IAM / network (typed confirmation; exact `osd iam/network

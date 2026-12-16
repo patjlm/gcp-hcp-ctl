@@ -33,6 +33,10 @@ const (
 // package owns the shape so the CLI and the TUI see the same type.
 type installation = installationspkg.Installation
 
+// discoveredResource is one raw cloud resource found by the shared discovery;
+// displayed from memory in the installation detail pane (no keybinding).
+type discoveredResource = installationspkg.DiscoveredResource
+
 // treeNode is one sidebar row. Children are rendered indented below it.
 type treeNode struct {
 	key      string

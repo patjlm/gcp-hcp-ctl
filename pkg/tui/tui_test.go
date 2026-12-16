@@ -3,6 +3,8 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	computev1 "google.golang.org/api/compute/v1"
+	iamv1 "google.golang.org/api/iam/v1"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,7 +27,6 @@ import (
 
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/services"
-	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam"
 	installationspkg "github.com/openshift-online/gcp-hcp-ctl/pkg/infra/installations"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
 
@@ -500,7 +501,7 @@ func TestRenderHelpShowsGlobalAndCurrentView(t *testing.T) {
 }
 
 func TestPanesDoNotListKeys(t *testing.T) {
-	m := model{width: 200, height: 40, errs: sectionErr{}, sainfo: map[string][]string{}, sainfoErr: map[string]error{}, ownership: map[string]*iam.TeardownManifest{}, ownershipErr: map[string]error{}, vp: viewport.New(viewport.WithWidth(190), viewport.WithHeight(36))}
+	m := model{width: 200, height: 40, errs: sectionErr{}, sainfo: map[string][]string{}, sainfoErr: map[string]error{}, vp: viewport.New(viewport.WithWidth(190), viewport.WithHeight(36))}
 	inst := installation{ID: "demo", Sources: []string{"iam:pools"}}
 	for _, name := range []string{"installation", "cluster", "nodepool"} {
 		var out string
@@ -1150,5 +1151,118 @@ func TestRefreshRemovesStaleClusterAndNodePool(t *testing.T) {
 	}
 	if len(m.nodePools) != 0 {
 		t.Fatalf("stale nodepool kept after 404 refresh: %v", m.nodePools)
+	}
+}
+
+func TestInstallationDetailShowsIAMAndNetworkTables(t *testing.T) {
+	m := model{width: 200, height: 40, errs: sectionErr{}, sainfo: map[string][]string{}, sainfoErr: map[string]error{}, vp: viewport.New(viewport.WithWidth(190), viewport.WithHeight(36))}
+	subnet := &computev1.Subnetwork{Name: "demo-subnet", IpCidrRange: "10.0.0.0/24", PrivateIpGoogleAccess: true}
+	network := &computev1.Network{Name: "demo-network"}
+	sa := &iamv1.ServiceAccount{Email: "demo-cloud-controller@p.iam.gserviceaccount.com"}
+	inst := installation{ID: "demo", Sources: []string{"network:networks", "iam:service-accounts"}, Resources: []discoveredResource{
+		{Kind: "network", Name: "demo-network", Item: network},
+		{Kind: "subnet", Region: "us-central1", Name: "demo-subnet", Item: subnet},
+		{Kind: "service-account", Name: sa.Email, Item: sa},
+	}}
+	out := renderInstallationDetail(m, &inst)
+
+	for _, want := range []string{"IAM", "Network", "service-account", "demo-cloud-controller@p.iam.gserviceaccount.com", "cloud-controller", "network", "demo-network", "demo-subnet", "10.0.0.0/24 PrivateGoogleAccess=true"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("installation detail missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Artifacts") {
+		t.Fatalf("the artifacts list must not exist anymore:\n%s", out)
+	}
+}
+
+func TestNetworkSectionFromRefreshDataset(t *testing.T) {
+	subnet := &computev1.Subnetwork{
+		Name:                  "demo-subnet",
+		IpCidrRange:           "10.0.0.0/24",
+		PrivateIpGoogleAccess: true,
+		Region:                "https://www.googleapis.com/compute/v1/projects/p/regions/us-central1",
+	}
+	network := &computev1.Network{Name: "demo-network", CreationTimestamp: "2026-12-15T07:44:49.323-08:00"}
+	router := &computev1.Router{
+		Name:              "demo-router",
+		CreationTimestamp: "2026-12-15T07:44:50.000-08:00",
+		Region:            "https://www.googleapis.com/compute/v1/projects/p/regions/us-central1",
+		Nats: []*computev1.RouterNat{
+			{Name: "demo-nat", Type: "PUBLIC", NatIpAllocateOption: "AUTO_ONLY", SourceSubnetworkIpRangesToNat: "LIST_OF_SUBNETWORKS", Subnetworks: []*computev1.RouterNatSubnetworkToNat{{SourceIpRangesToNat: []string{"ALL_IP_RANGES"}}}},
+		},
+	}
+
+	resources := []discoveredResource{
+		{Kind: "network", Name: network.Name, Item: network},
+		{Kind: "subnet", Region: "us-central1", Name: subnet.Name, Item: subnet},
+		{Kind: "router", Region: "us-central1", Name: router.Name, Item: router},
+	}
+
+	render := func(cfgRegion string, resources []discoveredResource) string {
+		m := model{cfg: &config.Config{Region: cfgRegion}, width: 200, height: 40}
+		inst := installation{ID: "demo", Sources: []string{"network:networks"}, Resources: resources}
+		var b strings.Builder
+		b.WriteString("Network\n")
+		networkSection(m, &inst, &b)
+		return b.String()
+	}
+
+	full := render("", resources)
+	for _, want := range []string{"demo-network", "created 2026-12-15", "demo-subnet", "us-central1", "10.0.0.0/24 PrivateGoogleAccess=true", "demo-router", "demo-nat", "PUBLIC", "source=ALL_IP_RANGES"} {
+		if !strings.Contains(full, want) {
+			t.Errorf("full egress section missing %q:\n%s", want, full)
+		}
+	}
+
+	// No router/NAT rows when egress is not configured.
+	noEgress := render("", []discoveredResource{
+		{Kind: "network", Name: network.Name, Item: network},
+		{Kind: "subnet", Region: "us-central1", Name: subnet.Name, Item: subnet},
+	})
+	for _, unwanted := range []string{"demo-router", "demo-nat", "Router", "NAT:"} {
+		if strings.Contains(noEgress, unwanted) {
+			t.Errorf("section without egress must not render %q:\n%s", unwanted, noEgress)
+		}
+	}
+
+	// Router with empty nats is also no egress.
+	bareRouter := *router
+	bareRouter.Nats = nil
+	noEgress2 := render("", []discoveredResource{
+		{Kind: "network", Name: network.Name, Item: network},
+		{Kind: "router", Region: "us-central1", Name: bareRouter.Name, Item: &bareRouter},
+	})
+	for _, unwanted := range []string{"Router", "NAT:"} {
+		if strings.Contains(noEgress2, unwanted) {
+			t.Errorf("router without NATs must not render %q:\n%s", unwanted, noEgress2)
+		}
+	}
+
+	// Missing artifacts render <none>.
+	empty := render("", []discoveredResource{})
+	if !strings.Contains(empty, "<none>") {
+		t.Errorf("missing artifacts must render placeholders:\n%s", empty)
+	}
+
+	// Baseline region mismatch is highlighted; unset baseline is plain.
+	plain := render("europe-west1", resources)
+	if !strings.Contains(plain, "≠ context region") {
+		t.Errorf("mismatched baseline region must be flagged:\n%s", plain)
+	}
+}
+
+func TestInstallationIAMSectionEmptyState(t *testing.T) {
+	m := model{width: 200, height: 40, errs: sectionErr{}, sainfo: map[string][]string{}, sainfoErr: map[string]error{}, vp: viewport.New(viewport.WithWidth(190), viewport.WithHeight(36))}
+	inst := installation{ID: "demo"}
+	out := renderInstallationDetail(m, &inst)
+
+	if !strings.Contains(out, "<none>") {
+		t.Fatalf("IAM section must render <none> with no discovered IAM resources:\n%s", out)
+	}
+	for _, gone := range []string{"<loading…>", "<not loaded>", "ownership discovery failed"} {
+		if strings.Contains(out, gone) {
+			t.Fatalf("ownership machinery must be gone, found %q:\n%s", gone, out)
+		}
 	}
 }
