@@ -39,6 +39,33 @@ var channels = []string{"stable", "fast", "candidate"}
 // every environment except production (default).
 func channelPickable(env string) bool { return !config.IsProductionEnvironment(env) }
 
+// splitInstallationsByRegion splits discovered installations into the
+// current-region bucket and the other-regions bucket. The current-region
+// bucket also holds installations with no region attribution (they cannot
+// contradict the selection and may live anywhere). When region is empty
+// everything lands in bucket "in" and the other bucket is empty.
+func splitInstallationsByRegion(installs []installation, region string) (keep, other []installation) {
+	if region == "" {
+		keep = append(keep, installs...)
+		return keep, other
+	}
+	for i := range installs {
+		if installs[i].Region == "" || installs[i].Region == region {
+			keep = append(keep, installs[i])
+		} else {
+			other = append(other, installs[i])
+		}
+	}
+	return keep, other
+}
+
+// filterInstallationsByRegion keeps only the current-region bucket (used for
+// the sidebar, which lists one flat set of entries).
+func filterInstallationsByRegion(installs []installation, region string) []installation {
+	keep, _ := splitInstallationsByRegion(installs, region)
+	return keep
+}
+
 type focusArea int
 
 const (
@@ -239,9 +266,10 @@ func (m *model) rebuildTree() {
 	}
 	platformChildren.badge = fmt.Sprintf("(%d)", len(platformChildren.children))
 
-	infraGroup := &treeNode{key: "infra", kind: kindInfra, title: "Infra", expand: true, open: open["infra"], badge: fmt.Sprintf("(%d)", len(m.installations))}
-	for i := range m.installations {
-		inst := m.installations[i]
+	visibleInstallations := filterInstallationsByRegion(m.installations, m.cfg.Region)
+	infraGroup := &treeNode{key: "infra", kind: kindInfra, title: "Infra", expand: true, open: open["infra"], badge: fmt.Sprintf("(%d)", len(visibleInstallations))}
+	for i := range visibleInstallations {
+		inst := visibleInstallations[i]
 		infraGroup.children = append(infraGroup.children, &treeNode{
 			key: "installation/" + inst.ID, kind: kindInstallation, title: inst.ID, inst: func() *installation { c := inst; return &c }(),
 		})

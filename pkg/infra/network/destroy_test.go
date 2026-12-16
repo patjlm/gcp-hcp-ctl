@@ -1,6 +1,7 @@
 package network
 
 import (
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
 	"strings"
 	"testing"
 )
@@ -98,7 +99,7 @@ func TestNewDestroyCommand(t *testing.T) {
 }
 
 func TestNewNetworkCmd(t *testing.T) {
-	cmd := NewNetworkCmd()
+	cmd := NewNetworkCmd(&config.Config{})
 
 	if cmd == nil {
 		t.Fatal("expected command to be non-nil")
@@ -108,7 +109,23 @@ func TestNewNetworkCmd(t *testing.T) {
 		t.Errorf("expected Use to be %q, got %q", "network", cmd.Use)
 	}
 
-	if len(cmd.Commands()) != 3 {
-		t.Errorf("expected 3 subcommands (create, export, destroy), got %d", len(cmd.Commands()))
+	if len(cmd.Commands()) != 4 {
+		t.Errorf("expected 4 subcommands (create, list, export, destroy), got %d", len(cmd.Commands()))
+	}
+
+	names := make([]string, 0, len(cmd.Commands()))
+	for _, sub := range cmd.Commands() {
+		names = append(names, sub.Name())
+	}
+	for _, want := range []string{"create", "list", "export", "destroy"} {
+		found := false
+		for _, name := range names {
+			if name == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("expected %q subcommand to be registered, got %v", want, names)
+		}
 	}
 }

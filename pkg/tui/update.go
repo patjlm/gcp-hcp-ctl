@@ -700,12 +700,16 @@ func (m model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.regionSel--
 			}
 		case "down", "j":
-			if m.regionSel < len(m.regions)-1 {
+			if m.regionSel < len(m.regions) { // extra row for "unset" (index 0), regions shifted by 1
 				m.regionSel++
 			}
 		case "enter":
-			if m.regionSel >= 0 && m.regionSel < len(m.regions) {
-				region := m.regions[m.regionSel]
+			if m.regionSel == 0 {
+				m.mode = modeNormal
+				return m, func() tea.Msg { return contextSwitchMsg{project: m.cfg.Project, region: ""} }
+			}
+			if idx := m.regionSel - 1; idx >= 0 && idx < len(m.regions) {
+				region := m.regions[idx]
 				m.mode = modeNormal
 				return m, func() tea.Msg { return contextSwitchMsg{project: m.cfg.Project, region: region} }
 			}
@@ -999,7 +1003,7 @@ func (m model) handleActionKey(key string) (tea.Model, tea.Cmd) {
 		case "v":
 			// Network verify is direct and fast; IAM verification requires a
 			// cluster pinning the contract, run as a suspended subprocess there.
-			cmds := []tea.Cmd{withBusy("verifying network "+n.inst.ID, verifyNetworkCmd(m.rt, n.inst.ID))}
+			cmds := []tea.Cmd{withBusy("verifying network "+n.inst.ID, verifyNetworkCmd(m.rt, n.inst.ID, n.inst.Region))}
 			if note, args := iamVerifyArgs(n.inst); args == nil {
 				cmds = append(cmds, func() tea.Msg { return noteMsg{note} })
 			} else {
@@ -1126,7 +1130,7 @@ func (m *model) maybeLoadNetInfo() tea.Cmd {
 		return nil
 	}
 	m.netInfoInflight[id] = true
-	return netInfoCmd(m.rt, id)
+	return netInfoCmd(m.rt, id, n.inst.Region)
 }
 
 // maybeLoadInstallationDetails fires background loads for both live halves
@@ -1310,17 +1314,15 @@ func (m *model) applyContext(project, region string) {
 
 // openRegionPicker opens the manifest-backed region picker, or explains why not.
 func (m model) openRegionPicker() (tea.Model, tea.Cmd) {
-	if len(m.regions) == 0 {
-		if m.regionsErr != nil {
-			return m, m.noteStatus(fmt.Sprintf("cannot list regions: %v", m.regionsErr), true)
-		}
-		return m, m.noteStatus("no regions in the discovery manifest for this environment", true)
-	}
+	// Always open: the "unset" row must be selectable even when regions cannot be listed.
+	// Region row 0 is "unset"; known regions follow at indexes 1..N.
 	m.regionSel = 0
-	for i, r := range m.regions {
-		if r == m.cfg.Region {
-			m.regionSel = i
-			break
+	if m.cfg.Region != "" {
+		for i, r := range m.regions {
+			if r == m.cfg.Region {
+				m.regionSel = i + 1
+				break
+			}
 		}
 	}
 	m.mode = modeRegions

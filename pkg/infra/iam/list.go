@@ -11,7 +11,6 @@ import (
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/discovery"
 	gcpiam "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/iam"
-	gcpnetwork "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/networking"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/installations"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/output"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
@@ -20,9 +19,9 @@ import (
 )
 
 // NewListCommand lists the installations (infra IDs) discoverable in the
-// configured project, read-only. Sources: platform API clusters, GCP IAM
-// (component SAs, WIF pools, custom roles) and, with a region, GCE network
-// resources (networks, subnets, routers).
+// configured project, read-only. Sources: platform API clusters and GCP IAM
+// (component SAs, WIF pools, custom roles). Network artifacts are not
+// probed; see 'osd network list' for the network side.
 func NewListCommand(effective *config.Config) *cobra.Command {
 	var outputFmt string
 	cmd := &cobra.Command{
@@ -30,27 +29,18 @@ func NewListCommand(effective *config.Config) *cobra.Command {
 		Short: "List installations (infra IDs) in the project",
 		Long: `List the installations discoverable in the project. Read-only.
 
-Sources: platform API clusters, GCP IAM (component service accounts, WIF
-pools, project custom roles) and, when --region is set, GCE network
-resources (networks globally; subnets and routers in the region).`,
+Sources: platform API clusters and GCP IAM (component service accounts,
+WIF pools, project custom roles). Network artifacts are not probed; see
+osd network list for the network side.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			project, _ := cmd.Flags().GetString("project")
-			region, _ := cmd.Flags().GetString("region")
 			if strings.TrimSpace(project) == "" {
 				return fmt.Errorf("project is required (set --project, OSD_PROJECT, or project in config)")
 			}
 
 			ctx := cmd.Context()
 			iamProbe := func() (installations.Client, error) { return gcpiam.NewClient(ctx, project) }
-			var netProbe func() (installations.NetworkClient, error)
-			if strings.TrimSpace(region) != "" {
-				netProbe = func() (installations.NetworkClient, error) {
-					return gcpnetwork.NewClient(ctx, project, region)
-				}
-			} else {
-				fmt.Fprintln(cmd.ErrOrStderr(), "warning: network discovery skipped: --region not set")
-			}
 
 			// Best effort: without platform API access, list the GCP-stamped
 			// resources only.
@@ -67,8 +57,8 @@ resources (networks globally; subnets and routers in the region).`,
 				}
 			}
 
-			discoveryInput := installations.NewProbeInput(iamProbe, netProbe, region, clusters)
-			result := installations.Discover(ctx, discoveryInput)
+			discoveryInput := installations.NewProbeInput(iamProbe, nil, clusters)
+			result := installations.DiscoverIAM(ctx, discoveryInput)
 			for _, problem := range result.Problems {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", problem)
 			}
@@ -79,10 +69,10 @@ resources (networks globally; subnets and routers in the region).`,
 				fmt.Fprintln(cmd.OutOrStdout(), "No installations discovered in this project.")
 				return nil
 			}
-			table := output.NewTable(cmd.OutOrStdout(), "INFRA ID", "SOURCES")
+			table := output.NewTable(cmd.OutOrStdout(), "INFRA ID", "REGION", "SOURCES")
 			sort.Slice(result.Installations, func(i, j int) bool { return result.Installations[i].ID < result.Installations[j].ID })
 			for _, inst := range result.Installations {
-				table.AddRow(inst.ID, strings.Join(inst.Sources, ", "))
+				table.AddRow(inst.ID, inst.Region, strings.Join(inst.Sources, ", "))
 			}
 			return table.Flush()
 		},

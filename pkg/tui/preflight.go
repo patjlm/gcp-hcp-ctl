@@ -97,7 +97,7 @@ func installationPreflightCmd(rt *runtime, inst *installation, version, channel 
 		if c, err := rt.gcpClient(ctx); err == nil {
 			clients.IAM = c
 		}
-		if c, err := rt.netClient(ctx); err == nil {
+		if c, err := rt.netClientFor(ctx, inst.Region); err == nil {
 			clients.Network = c
 		}
 		report, err := preflight.Run(ctx, rt.cfg, opts, io.Discard, clients)

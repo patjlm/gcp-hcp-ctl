@@ -38,6 +38,7 @@ type runtime struct {
 
 	net    *gcpnetwork.Client
 	netErr error
+	netRegions map[string]netCacheEntry
 
 	regions []string
 
@@ -212,19 +213,45 @@ func (rt *runtime) gcpClient(ctx context.Context) (*gcpiam.Client, error) {
 }
 
 // netClient builds (or returns the cached) GCE networking client.
+type netCacheEntry struct {
+	client *gcpnetwork.Client
+	err    error
+}
+
 func (rt *runtime) netClient(ctx context.Context) (*gcpnetwork.Client, error) {
+	return rt.netClientFor(ctx, rt.region)
+}
+
+// netClientFor builds (or returns the cached) GCE networking client for a
+// specific region, so installation-scoped network probes work even when the
+// TUI's baseline --region is unset. Empty region falls back to the baseline.
+func (rt *runtime) netClientFor(ctx context.Context, region string) (*gcpnetwork.Client, error) {
+	if region == "" {
+		region = rt.region
+	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if rt.net != nil || rt.netErr != nil {
-		return rt.net, rt.netErr
+	if region == rt.region {
+		if rt.net != nil || rt.netErr != nil {
+			return rt.net, rt.netErr
+		}
+		client, err := gcpnetwork.NewClient(ctx, rt.project, region)
+		if err != nil {
+			rt.netErr = err
+			return nil, err
+		}
+		rt.net = client
+		return client, nil
 	}
-	client, err := gcpnetwork.NewClient(ctx, rt.project, rt.region)
-	if err != nil {
-		rt.netErr = err
-		return nil, err
+	if rt.netRegions == nil {
+		rt.netRegions = map[string]netCacheEntry{}
 	}
-	rt.net = client
-	return client, nil
+	if entry, ok := rt.netRegions[region]; ok {
+		return entry.client, entry.err
+	}
+	client, err := gcpnetwork.NewClient(ctx, rt.project, region)
+	rt.netRegions[region] = netCacheEntry{client: client, err: err}
+	return client, err
 }
 
 // subprocessArgs re-encodes the effective configuration as explicit flags so a

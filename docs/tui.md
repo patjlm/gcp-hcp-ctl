@@ -195,8 +195,11 @@ whenever a service-admin binding is present.
 ## Installations (infra IDs)
 
 The installations list is flattened in the sidebar: one `Infra` root, one
-entry per infra ID. Each installation is a single unit of IAM *and/or* network
-infrastructure — the actions on the entry apply to whichever exists:
+entry per infra ID. When a region is set, only installations whose region
+matches (or cannot be determined) are shown in the list, and the content
+pane shows two tables — one for the current region, one for the other
+regions with a count header. Each installation is a single unit of IAM *and/or*
+network infrastructure — the actions on the entry apply to whichever exists:
 
 - `c` on an installation: create a cluster (`osd cluster create`). The TUI
   auto-exports the IAM receipt and network config from the existing
@@ -227,9 +230,12 @@ infrastructure — the actions on the entry apply to whichever exists:
   installation the installation discovery plus its ownership manifest and
   live network details. Installation retry after a failed auto-load is `F`.
 - the live network section is always shown (no key): subnet CIDR, Private
-  Google Access, and the subnet's region — rendered in red when it does not
-  match the TUI's context region. It auto-loads with the ownership manifest;
-  failures show inline with a hint to press `F` to retry.
+  Google Access, and the subnet's region — read from the installation's
+  attributed region (aggregated discovery), falling back to the TUI's
+  `--region` only when the installation cannot be attributed; rendered in red
+  only when a baseline context region is set and differs. It auto-loads with
+  the ownership manifest; failures show inline with a hint to press `F` to
+  retry.
 - `v` verify — network (direct; subnet↔network + Private Google Access) and,
   when a cluster pins the contract, IAM (`osd iam verify <cluster>`, suspended)
 - `I` / `N` destroy IAM / network (typed confirmation; exact `osd iam/network

@@ -652,7 +652,7 @@ func openNetworkExportForm(m *model, inst *installation) {
 			return nil
 		}},
 	}, func(values map[string]string) tea.Cmd {
-		return exportNetworkCmd(m.rt, inst.ID, values["Output file"])
+		return exportNetworkCmd(m.rt, inst.ID, inst.Region, values["Output file"])
 	})
 	m.mode = modeForm
 }

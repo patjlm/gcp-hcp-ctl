@@ -425,13 +425,17 @@ The full customer-facing lifecycle — `iam create` → `cluster create
 destroy`, with the receipt handover, drift classes and remediation, exit
 codes and the teardown ordering rationale — is documented in
 [docs/iam-lifecycle.md](docs/iam-lifecycle.md). To discover what exists before
-creating anything: `iam list` shows installations (infra IDs) in the project,
+creating anything: `iam list` shows the IAM-side installations (infra IDs) in
+the project, and `network list` shows the network-side ones along with the
+region of each infra ID (each probes only its own domain, regionless),
 `versions get <version>` shows a release's IAM contract and
 `wifconfigtemplate list`/`get` browse the contract catalog.
 
 ```bash
-# List installations in the project
+# List installations in the project (IAM and network halves;
+# network list reports the region of each infra ID)
 osd iam list
+osd network list
 
 # Export the IAM receipt of an existing, fully converged installation
 # (read-only; refuses to export unless every resource matches the plan)

@@ -16,9 +16,12 @@ import (
 )
 
 // Installation is one infra ID discoverable in the project, with the sources
-// that reported it (clusters via the platform API, GCP probes otherwise).
+// that reported it (clusters via the platform API, GCP probes otherwise) and
+// the region, when it can be determined (cluster spec or the subnets/routers
+// that carry the infra ID).
 type Installation struct {
 	ID      string
+	Region  string
 	Sources []string
 }
 
@@ -37,20 +40,22 @@ type DiscoveryResult struct {
 	Problems      []string
 }
 
-// NetworkClient is the read seam for network-side probes; subnets and
-// routers are regional and are probed only when Input.Region is set.
+// NetworkClient is the read seam for network-side probes. Networks are
+// global; subnets and routers are discovered via aggregated lists, so no
+// region is required to learn both whether they exist and which region they
+// live in. Regional probes are gone.
 type NetworkClient interface {
 	ListNetworks(ctx context.Context) ([]*computev1.Network, error)
-	ListSubnets(ctx context.Context) ([]*computev1.Subnetwork, error)
-	ListRouters(ctx context.Context) ([]*computev1.Router, error)
+	AggregatedSubnets(ctx context.Context) (map[string][]*computev1.Subnetwork, error)
+	AggregatedRouters(ctx context.Context) (map[string][]*computev1.Router, error)
 }
 
 // NewProbeInput builds the probe input by invoking the given client
 // factories. nil factory means "skip this probe"; a factory returning an
-// error yields a probe failure (never a typed-nil interface). Regions are
-// required to probe network resources.
-func NewProbeInput(iamWork func() (Client, error), netWork func() (NetworkClient, error), region string, clusters []*gcpv1.Cluster) Input {
-	in := Input{Clusters: clusters, Region: region}
+// error yields a probe failure (never a typed-nil interface). Network
+// probing is regionless (aggregated API) and ignores any configured region.
+func NewProbeInput(iamWork func() (Client, error), netWork func() (NetworkClient, error), clusters []*gcpv1.Cluster) Input {
+	in := Input{Clusters: clusters}
 	if iamWork != nil {
 		if client, err := iamWork(); err == nil {
 			in.IAM = client
@@ -69,14 +74,13 @@ func NewProbeInput(iamWork func() (Client, error), netWork func() (NetworkClient
 }
 
 // Input carries everything one discovery round needs: the IAM client (may be
-// nil when ADC is unavailable), the network client (may be nil; subnets and
-// routers are skipped without a region) and the platform API cluster view.
+// nil when ADC is unavailable), the network client (may be nil) and the
+// platform API cluster view.
 type Input struct {
 	IAM        Client
 	IAMErr     error
 	Network    NetworkClient
 	NetworkErr error
-	Region     string
 	Clusters   []*gcpv1.Cluster
 }
 
@@ -84,9 +88,31 @@ type Input struct {
 // known to the platform API and every GCP artifact carrying the installation
 // naming scheme or stamp (component service accounts, WIF pools, project
 // custom roles, networks, subnets, routers). Every probe is read-only;
-// failures degrade to whatever signals remain.
+// failures degrade to whatever signals remain. Implemented as the union of
+// DiscoverIAM and DiscoverNetwork.
 func Discover(ctx context.Context, in Input) DiscoveryResult {
+	return discover(ctx, in, true, true)
+}
+
+// DiscoverIAM lists the installations attributable to the project from the
+// platform API clusters and the IAM-side GCP artifacts (component service
+// accounts, WIF pools, project custom roles). Network artifacts are not
+// probed.
+func DiscoverIAM(ctx context.Context, in Input) DiscoveryResult {
+	return discover(ctx, in, true, false)
+}
+
+// DiscoverNetwork lists the installations attributable to the project from
+// the platform API clusters and the network-side GCP artifacts (networks,
+// subnets and routers across all regions via aggregated lists). IAM
+// artifacts are not probed.
+func DiscoverNetwork(ctx context.Context, in Input) DiscoveryResult {
+	return discover(ctx, in, false, true)
+}
+
+func discover(ctx context.Context, in Input, iamProbe, netProbe bool) DiscoveryResult {
 	sources := map[string][]string{}
+	regionSet := map[string]string{}
 	var problems []string
 	add := func(id, source string) {
 		if !ValidInfraID(id) || containsString(sources[id], source) {
@@ -94,10 +120,21 @@ func Discover(ctx context.Context, in Input) DiscoveryResult {
 		}
 		sources[id] = append(sources[id], source)
 	}
+	setRegion := func(id, region string) {
+		if region == "" {
+			return
+		}
+		if _, ok := regionSet[id]; !ok {
+			regionSet[id] = region
+		}
+	}
 	for _, c := range in.Clusters {
 		add(c.Spec.InfraID, "cluster:"+c.Name)
+		if gcp := c.Spec.Platform.GCP; gcp != nil {
+			setRegion(c.Spec.InfraID, gcp.Region)
+		}
 	}
-	if in.Network != nil {
+	if netProbe && in.Network != nil {
 		if networks, err := in.Network.ListNetworks(ctx); err != nil {
 			problems = append(problems, fmt.Sprintf("listing networks: %v", err))
 		} else {
@@ -107,41 +144,43 @@ func Discover(ctx context.Context, in Input) DiscoveryResult {
 				}
 			}
 		}
-		if in.Region == "" {
-			problems = append(problems, "subnets and routers not probed: no region selected")
+		if subnets, err := in.Network.AggregatedSubnets(ctx); err != nil {
+			problems = append(problems, fmt.Sprintf("listing aggregated subnets: %v", err))
 		} else {
-			if subnets, err := in.Network.ListSubnets(ctx); err != nil {
-				problems = append(problems, fmt.Sprintf("listing subnets: %v", err))
-			} else {
-				for _, subnet := range subnets {
+			for region, list := range subnets {
+				for _, subnet := range list {
 					if id, ok := strings.CutSuffix(subnet.Name, "-subnet"); ok && ValidInfraID(id) {
 						add(id, "network:subnets")
-					}
-				}
-			}
-			if routers, err := in.Network.ListRouters(ctx); err != nil {
-				problems = append(problems, fmt.Sprintf("listing routers: %v", err))
-			} else {
-				for _, router := range routers {
-					if id, ok := strings.CutSuffix(router.Name, "-router"); ok && ValidInfraID(id) {
-						add(id, "network:routers")
+						setRegion(id, region)
 					}
 				}
 			}
 		}
-	} else if in.NetworkErr != nil {
+		if routers, err := in.Network.AggregatedRouters(ctx); err != nil {
+			problems = append(problems, fmt.Sprintf("listing aggregated routers: %v", err))
+		} else {
+			for region, list := range routers {
+				for _, router := range list {
+					if id, ok := strings.CutSuffix(router.Name, "-router"); ok && ValidInfraID(id) {
+						add(id, "network:routers")
+						setRegion(id, region)
+					}
+				}
+			}
+		}
+	} else if netProbe && in.NetworkErr != nil {
 		problems = append(problems, fmt.Sprintf("network discovery unavailable: %v", in.NetworkErr))
 	}
 
 	// in.IAM == nil means the caller has no IAM client (e.g. ADC unavailable):
 	// only the cluster and network signals are available, and the failure is reported.
-	if in.IAM == nil {
+	if iamProbe && in.IAM == nil {
 		if in.IAMErr != nil {
 			problems = append(problems, fmt.Sprintf("GCP IAM discovery unavailable: %v", in.IAMErr))
 		} else {
 			problems = append(problems, "GCP IAM discovery unavailable")
 		}
-	} else {
+	} else if iamProbe {
 		cloud := in.IAM
 		if accounts, err := cloud.ListServiceAccounts(ctx); err != nil {
 			problems = append(problems, fmt.Sprintf("listing service accounts: %v", err))
@@ -181,7 +220,7 @@ func Discover(ctx context.Context, in Input) DiscoveryResult {
 	out := make([]Installation, 0, len(sources))
 	for id, srcs := range sources {
 		sort.Strings(srcs)
-		out = append(out, Installation{ID: id, Sources: srcs})
+		out = append(out, Installation{ID: id, Region: regionSet[id], Sources: srcs})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return DiscoveryResult{Installations: out, Problems: problems}

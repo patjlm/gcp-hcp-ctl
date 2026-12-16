@@ -140,6 +140,66 @@ func (c *Client) ListNetworks(ctx context.Context) ([]*compute.Network, error) {
 	}
 }
 
+// AggregatedSubnets lists subnets across every region in the project. The
+// map key is the bare region (e.g. us-central1). Useful for installation
+// discovery that should not require an explicit region.
+func (c *Client) AggregatedSubnets(ctx context.Context) (map[string][]*compute.Subnetwork, error) {
+	out := map[string][]*compute.Subnetwork{}
+	pageToken := ""
+	for {
+		req := c.service.Subnetworks.AggregatedList(c.projectID).MaxResults(500)
+		if pageToken != "" {
+			req = req.PageToken(pageToken)
+		}
+		page, err := req.Context(ctx).Do()
+		if err != nil {
+			return nil, wrapAuthError("listing aggregated subnets", err)
+		}
+		for scope, scoped := range page.Items {
+			prefix := "regions/"
+			if !strings.HasPrefix(scope, prefix) {
+				continue
+			}
+			region := strings.TrimPrefix(scope, prefix)
+			rest := scoped.Subnetworks
+			out[region] = append(out[region], rest...)
+		}
+		if page.NextPageToken == "" {
+			return out, nil
+		}
+		pageToken = page.NextPageToken
+	}
+}
+
+// AggregatedRouters lists routers across every region in the project. The
+// map key is the bare region (e.g. us-central1).
+func (c *Client) AggregatedRouters(ctx context.Context) (map[string][]*compute.Router, error) {
+	out := map[string][]*compute.Router{}
+	pageToken := ""
+	for {
+		req := c.service.Routers.AggregatedList(c.projectID).MaxResults(500)
+		if pageToken != "" {
+			req = req.PageToken(pageToken)
+		}
+		page, err := req.Context(ctx).Do()
+		if err != nil {
+			return nil, wrapAuthError("listing aggregated routers", err)
+		}
+		for scope, scoped := range page.Items {
+			prefix := "regions/"
+			if !strings.HasPrefix(scope, prefix) {
+				continue
+			}
+			region := strings.TrimPrefix(scope, prefix)
+			out[region] = append(out[region], scoped.Routers...)
+		}
+		if page.NextPageToken == "" {
+			return out, nil
+		}
+		pageToken = page.NextPageToken
+	}
+}
+
 // ListSubnets lists every subnet in the client's region.
 func (c *Client) ListSubnets(ctx context.Context) ([]*compute.Subnetwork, error) {
 	if c.region == "" {

@@ -221,21 +221,34 @@ func (m model) renderRegions() string {
 	var b strings.Builder
 	b.WriteString(modalTitleStyle.Render("Select region") + "\n")
 	b.WriteString(muted.Render("environment: "+valueOr(m.cfg.Environment, "production")) + "\n\n")
-	if len(m.regions) == 0 {
-		if m.regionsErr != nil {
-			b.WriteString(errorTextStyle.Render(fmt.Sprintf("cannot list regions: %v\n", m.regionsErr)))
-		} else {
-			b.WriteString(emptyStateStyle.Render("No regions in the discovery manifest.\n"))
-		}
-		b.WriteString("\n" + mutedStyle.Render("esc closes"))
-		return modalStyle.Width(min(max(m.width-4, 24), 60)).Render(b.String())
+	if m.regionsErr != nil {
+		b.WriteString(errorTextStyle.Render(fmt.Sprintf("cannot list regions: %v\n", m.regionsErr)))
+		b.WriteString("\n")
+	} else if len(m.regions) == 0 {
+		b.WriteString(emptyStateStyle.Render("No regions in the discovery manifest; you can still clear the selection.\n"))
+		b.WriteString("\n")
 	}
+	const unsetIdx = 0
+	unsetLine := func() string {
+		switch {
+		case m.regionSel == unsetIdx && m.cfg.Region == "":
+			return cursorStyle.Render("▸ ") + regionSelected.Render("none — no region selected") + "  " + regionCurrent.Render("(current)") + "\n"
+		case m.regionSel == unsetIdx:
+			return cursorStyle.Render("▸ ") + regionSelected.Render("none — no region selected") + "\n"
+		case m.cfg.Region == "":
+			return "  none — no region selected  " + regionCurrent.Render("(current)") + "\n"
+		default:
+			return "  none — no region selected\n"
+		}
+	}
+	b.WriteString(unsetLine())
 	for i, region := range m.regions {
 		var line string
+		selIdx := i + 1 // row 0 is "unset"
 		switch {
-		case i == m.regionSel && region == m.cfg.Region:
+		case selIdx == m.regionSel && region == m.cfg.Region:
 			line = cursorStyle.Render("▸ ") + regionSelected.Render(region) + "  " + regionCurrent.Render("(current)")
-		case i == m.regionSel:
+		case selIdx == m.regionSel:
 			line = cursorStyle.Render("▸ ") + regionSelected.Render(region)
 		case region == m.cfg.Region:
 			line = "  " + region + "  " + regionCurrent.Render("(current)")

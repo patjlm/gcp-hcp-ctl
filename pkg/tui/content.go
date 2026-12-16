@@ -555,6 +555,7 @@ func renderInfraSummary(m model) string {
 		}
 		b.WriteString("\n")
 	}
+	inRegion, otherRegions := splitInstallationsByRegion(m.installations, m.cfg.Region)
 	if len(m.installations) == 0 {
 		if len(m.discoveryProblems) > 0 {
 			b.WriteString(errorInline.Render("Nothing discovered — the probes failed, see warnings above.\n"))
@@ -563,11 +564,31 @@ func renderInfraSummary(m model) string {
 		}
 		return b.String()
 	}
-	rows := [][]string{}
-	for _, inst := range m.installations {
-		rows = append(rows, []string{inst.ID, strings.Join(inst.Sources, ", ")})
+	installationTable := func(installs []installation) [][]string {
+		rows := [][]string{}
+		for _, inst := range installs {
+			region := inst.Region
+			if region == "" {
+				region = "-"
+			}
+			rows = append(rows, []string{inst.ID, region, strings.Join(inst.Sources, ", ")})
+		}
+		return rows
 	}
-	b.WriteString(table([]string{"INFRA ID", "SOURCES"}, rows, m.contentWidth()-6))
+	header := []string{"INFRA ID", "REGION", "SOURCES"}
+	w := m.contentWidth() - 6
+	if m.cfg.Region != "" {
+		fmt.Fprintf(&b, "%s\n", section("In region "+m.cfg.Region, ""))
+	}
+	if len(inRegion) > 0 {
+		b.WriteString(table(header, installationTable(inRegion), w))
+	} else {
+		fmt.Fprintf(&b, "No installations in region %q.\n", valueOr(m.cfg.Region, "<none>"))
+	}
+	if len(otherRegions) > 0 {
+		fmt.Fprintf(&b, "\n%s\n", section(fmt.Sprintf("Other regions (%d)", len(otherRegions)), ""))
+		b.WriteString(table(header, installationTable(otherRegions), w))
+	}
 	b.WriteString("\nEach installation may carry guest IAM and/or network.\n")
 	b.WriteString("i create IAM (new installation) · n create network (new installation)\n")
 	return b.String()
@@ -581,6 +602,7 @@ func renderInstallationDetail(m model, inst *installation) string {
 	b.WriteString(section("Installation "+inst.ID, ""))
 	rows := [][2]string{
 		{"Infra ID", inst.ID},
+		{"Region", valueOr(inst.Region, "<unknown>")},
 		{"Sources", strings.Join(inst.Sources, ", ")},
 	}
 	missing := []string{}
@@ -620,6 +642,8 @@ func renderInstallationDetail(m model, inst *installation) string {
 		switch {
 		case region == "":
 			region = "unknown"
+		case m.cfg.Region == "":
+			region = region + muted.Render("  (no baseline region set)")
 		case strings.EqualFold(region, m.cfg.Region):
 		default:
 			region = errorInline.Render(region) + muted.Render(" (≠ context region "+m.cfg.Region+")")

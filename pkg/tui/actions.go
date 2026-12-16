@@ -78,7 +78,7 @@ func exportInfraConfigs(ctx context.Context, rt *runtime, inst *installation, di
 	}
 
 	// Export network config
-	netClient, err := rt.netClient(ctx)
+	netClient, err := rt.netClientFor(ctx, inst.Region)
 	if err != nil {
 		return "", "", fmt.Errorf("export network: open network client: %w", err)
 	}
@@ -313,11 +313,11 @@ type netInfoMsg struct {
 	err   error
 }
 
-func netInfoCmd(rt *runtime, infraID string) tea.Cmd {
+func netInfoCmd(rt *runtime, infraID, region string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		client, err := rt.netClient(ctx)
+		client, err := rt.netClientFor(ctx, region)
 		if err != nil {
 			return netInfoMsg{id: infraID, err: err}
 		}
@@ -343,11 +343,11 @@ func netInfoCmd(rt *runtime, infraID string) tea.Cmd {
 // already has. Read-only: fails unless the installation is fully converged
 // (network, subnet with Private Google Access, router). Never creates
 // anything; advises 'osd network create' to converge first.
-func exportNetworkCmd(rt *runtime, infraID, path string) tea.Cmd {
+func exportNetworkCmd(rt *runtime, infraID, region, path string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		client, err := rt.netClient(ctx)
+		client, err := rt.netClientFor(ctx, region)
 		if err != nil {
 			return actionMsg{action: "export network config", err: err}
 		}
@@ -362,11 +362,11 @@ func exportNetworkCmd(rt *runtime, infraID, path string) tea.Cmd {
 	}
 }
 
-func verifyNetworkCmd(rt *runtime, infraID string) tea.Cmd {
+func verifyNetworkCmd(rt *runtime, infraID, region string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		client, err := rt.netClient(ctx)
+		client, err := rt.netClientFor(ctx, region)
 		if err != nil {
 			return netStateMsg{id: infraID, kind: "verify", err: err}
 		}

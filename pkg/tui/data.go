@@ -11,6 +11,8 @@ import (
 
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
 
+	gcpnetwork "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/networking"
+
 	tea "charm.land/bubbletea/v2"
 
 	gcpv1 "github.com/openshift-online/gecko/platform-api/api/public/v1"
@@ -194,17 +196,15 @@ func loadRBACSection(ctx context.Context, rt *runtime) (roles []*gcpv1.Role, bin
 
 // discoverInstallations probes the project for installation artifacts
 // (guest IAM stamps, WIF pools, custom roles, networks, subnets, routers)
-// and for clusters known to the platform API.
+// and for clusters known to the platform API. All probing is regionless:
+// subnets and routers are discovered via aggregated lists, and the region
+// is read from the artifacts that carry it.
 func discoverInstallations(ctx context.Context, rt *runtime, clusters []*gcpv1.Cluster) ([]installation, []string) {
 	result := installationspkg.Discover(ctx, installationspkg.NewProbeInput(
 		func() (installationspkg.Client, error) { return rt.gcpClient(ctx) },
 		func() (installationspkg.NetworkClient, error) {
-			if rt.cfg.Region == "" {
-				return nil, fmt.Errorf("region is required to probe network resources")
-			}
-			return rt.netClient(ctx)
+			return gcpnetwork.NewProjectClient(ctx, rt.project)
 		},
-		rt.cfg.Region,
 		clusters,
 	))
 	return result.Installations, result.Problems
