@@ -2,11 +2,14 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -328,6 +331,51 @@ func fetchRegions(ctx context.Context, rt *runtime) ([]string, error) {
 	}
 	sort.Strings(regions)
 	return regions, nil
+}
+
+// isNotFoundError reports a 404 from the platform API (via platformapi.HTTPError).
+func isNotFoundError(err error) bool {
+	var httpErr *platformapi.HTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.StatusCode() == 404
+	}
+	return false
+}
+
+// removeClusterByName drops the named cluster; returns the untouched slice when absent.
+func removeClusterByName(clusters []*gcpv1.Cluster, name string) []*gcpv1.Cluster {
+	out := make([]*gcpv1.Cluster, 0, len(clusters))
+	for _, c := range clusters {
+		if c == nil || c.Name == name {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// removeClusterPools drops every nodepool belonging to the cluster.
+func removeClusterPools(pools []*gcpv1.NodePool, clusterName string) []*gcpv1.NodePool {
+	out := make([]*gcpv1.NodePool, 0, len(pools))
+	for _, p := range pools {
+		if p == nil || p.Spec.ClusterID == clusterName {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// removeNodePoolByName drops the named nodepool.
+func removeNodePoolByName(pools []*gcpv1.NodePool, name string) []*gcpv1.NodePool {
+	out := make([]*gcpv1.NodePool, 0, len(pools))
+	for _, p := range pools {
+		if p == nil || p.Name == name {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 // replaceClusterByName splices a freshly fetched cluster into the slice.

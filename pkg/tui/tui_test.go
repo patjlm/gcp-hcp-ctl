@@ -1,7 +1,10 @@
 package tui
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -1079,5 +1082,73 @@ func TestRenderNodePoolDetailSmoke(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("nodepool detail missing %q\n%s", want, out)
 		}
+	}
+}
+
+func TestRefreshRemovesStaleClusterAndNodePool(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "/clusters/gone") {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(metav1.Status{
+				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+				Status:   metav1.StatusFailure,
+				Reason:   metav1.StatusReasonNotFound,
+				Code:     http.StatusNotFound,
+			})
+			return
+		}
+		if strings.Contains(r.URL.Path, "/nodepools/") {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(metav1.Status{
+				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+				Status:   metav1.StatusFailure,
+				Reason:   metav1.StatusReasonNotFound,
+				Code:     http.StatusNotFound,
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	cfg := &config.Config{Project: "proj", Region: "us-central1", Environment: "integration"}
+	api, err := platformapi.NewClientForTest(server.URL, "proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp := spinner.New()
+	sp.Spinner = spinner.Dot
+	c := &gcpv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "gone"}}
+	np := &gcpv1.NodePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "workers"},
+		Spec:       gcpv1.NodePoolSpec{ClusterID: "gone"},
+	}
+	m := model{
+		width: 200, height: 40, spinner: sp,
+		vp: viewport.New(viewport.WithWidth(180), viewport.WithHeight(36)),
+
+		tree: []*treeNode{
+			{key: "overview", kind: kindOverview, title: "Overview"},
+			{key: "clusters", kind: kindClustersGroup, title: "Clusters", expand: true, open: true, children: []*treeNode{
+				{key: "cluster/gone", kind: kindCluster, title: "gone", cluster: c},
+			}},
+		},
+		selected:       1,
+		focus:          focusSidebar,
+		cfg:            cfg,
+		rt:             &runtime{api: api, cfg: cfg, project: cfg.Project, region: cfg.Region, environment: cfg.Environment},
+		clusters:       []*gcpv1.Cluster{c},
+		nodePools:      []*gcpv1.NodePool{np},
+		poolsByCluster: map[string][]*gcpv1.NodePool{"gone": {np}},
+		errs:           sectionErr{},
+	}
+	updated, _ := m.Update(targetedClusterCmd(m.rt, "gone", m.refreshGen)())
+	m = updated.(model)
+	if len(m.clusters) != 0 {
+		t.Fatalf("stale cluster kept after 404 refresh: %v", m.clusters)
+	}
+	if len(m.nodePools) != 0 {
+		t.Fatalf("stale nodepool kept after 404 refresh: %v", m.nodePools)
 	}
 }

@@ -140,6 +140,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.nodePools = replaceClusterPools(m.nodePools, msg.name, msg.nodePools)
 			m.poolsByCluster = groupNodePools(m.nodePools)
 		}
+		if msg.err != nil && isNotFoundError(msg.err) && msg.cluster == nil {
+			m.clusters = removeClusterByName(m.clusters, msg.name)
+			m.nodePools = removeClusterPools(m.nodePools, msg.name)
+			m.poolsByCluster = groupNodePools(m.nodePools)
+			m.errs = mergeSectionErrs(m.errs, []string{"api", "nodepools"}, sectionErr{})
+			m.rebuildTree()
+			m.syncContent()
+			return m, m.noteStatus("cluster "+msg.name+" no longer exists; removed", true)
+		}
 		m.rebuildTree()
 		m.syncContent()
 		if msg.err != nil {
@@ -156,6 +165,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.pool != nil {
 			m.nodePools = replaceNodePoolByName(m.nodePools, msg.pool)
 			m.poolsByCluster = groupNodePools(m.nodePools)
+		}
+		if msg.err != nil && isNotFoundError(msg.err) && msg.pool == nil {
+			m.nodePools = removeNodePoolByName(m.nodePools, msg.name)
+			m.poolsByCluster = groupNodePools(m.nodePools)
+			m.errs = mergeSectionErrs(m.errs, []string{"nodepools"}, sectionErr{})
+			m.rebuildTree()
+			m.syncContent()
+			return m, m.noteStatus("nodepool "+msg.name+" no longer exists; removed", true)
 		}
 		m.rebuildTree()
 		m.syncContent()
