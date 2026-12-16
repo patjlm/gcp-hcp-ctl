@@ -514,6 +514,13 @@ func (m model) handleWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 		}
 		m.execFollow = m.execVP.AtBottom()
 		return m, nil
+	case modeHelp:
+		if up {
+			m.helpScroll = max(0, m.helpScroll-wheelStep)
+		} else {
+			m.helpScroll = min(m.helpMaxScroll(), m.helpScroll+wheelStep)
+		}
+		return m, nil
 	case modeNormal:
 	default:
 		// Modals and forms ignore the wheel.
@@ -618,6 +625,22 @@ func (m model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		switch key {
 		case "esc", "?", "enter", "q":
 			m.mode = modeNormal
+		case "up", "k":
+			if m.helpScroll > 0 {
+				m.helpScroll--
+			}
+		case "down", "j":
+			if m.helpScroll < m.helpMaxScroll() {
+				m.helpScroll++
+			}
+		case "pgup", "ctrl+u":
+			m.helpScroll = max(0, m.helpScroll-m.helpInnerHeight())
+		case "pgdown", "ctrl+d":
+			m.helpScroll = min(m.helpMaxScroll(), m.helpScroll+m.helpInnerHeight())
+		case "home", "g":
+			m.helpScroll = 0
+		case "end", "G":
+			m.helpScroll = m.helpMaxScroll()
 		}
 		return m, nil
 	case modeExecOutput:
@@ -717,6 +740,7 @@ func (m model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "?", "f1":
 		m.mode = modeHelp
+		m.helpScroll = 0
 		return m, nil
 	case "tab":
 		if m.focus == focusSidebar {

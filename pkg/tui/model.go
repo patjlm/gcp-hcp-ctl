@@ -110,6 +110,7 @@ type model struct {
 	errs           sectionErr
 	lastRefresh    time.Time
 	refreshGen     int // generation counter; async refresh results from older generations are discarded
+	helpScroll     int // scroll offset of the help overlay (lines)
 
 	// installationDetails caches the on-demand live views per infra ID (network
 	// verify lines and subnet details).

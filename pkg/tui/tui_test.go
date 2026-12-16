@@ -1266,3 +1266,80 @@ func TestInstallationIAMSectionEmptyState(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderHelpClippedOnSmallScreens(t *testing.T) {
+	newModel := func() model {
+		return model{tree: []*treeNode{{key: "overview", kind: kindOverview, title: "Overview"}}, selected: 0, width: 80, height: 10}
+	}
+
+	// Small screen: body clipped; esc hint pinned; nothing below the fold yet.
+	m := newModel()
+	out := ansi.Strip(m.renderHelp())
+	if !strings.Contains(out, "Global") {
+		t.Fatalf("help must show the top of the body on a short screen:\n%s", out)
+	}
+	if !strings.Contains(out, "esc closes") && !strings.Contains(out, "scroll") {
+		t.Fatalf("help must pin a footer hint:\n%s", out)
+	}
+	if strings.Contains(out, "? ") { // sanity: no panics mid-render
+	}
+	if lipgloss.Height(m.renderHelp()) > m.height {
+		t.Fatalf("help must fit the screen height: %d lines > %d", lipgloss.Height(m.renderHelp()), m.height)
+	}
+
+	// helpScroll deeper into the body reveals later lines; at max scroll the
+	// last body line must be visible and the footer hint pinned.
+	m = newModel()
+	m.helpScroll = m.helpMaxScroll()
+	body := helpBody(m)
+	last := ansi.Strip(strings.TrimSpace(body[len(body)-1]))
+	out = ansi.Strip(m.renderHelp())
+	if last != "" && !strings.Contains(out, last) {
+		t.Fatalf("help must show the last body line %q at max scroll:\n%s", last, out)
+	}
+	for _, marker := range []string{"enable APIs", "esc closes"} {
+		if !strings.Contains(out, marker) {
+			t.Fatalf("help missing %q at max scroll:\n%s", marker, out)
+		}
+	}
+	if lipgloss.Height(m.renderHelp()) > m.height {
+		t.Fatalf("scrolled help must fit the screen height: %d lines > %d", lipgloss.Height(m.renderHelp()), m.height)
+	}
+
+	// Tall screens show everything, no scroll hint.
+	m = newModel()
+	m.height = 200
+	out = ansi.Strip(m.renderHelp())
+	for _, want := range []string{"Global", "Overview — this view", "esc closes"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("help missing %q on a tall screen:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "↑↓") {
+		t.Fatalf("tall screen must not show the scroll hint:\n%s", out)
+	}
+}
+
+func TestHelpScrollKeys(t *testing.T) {
+	m := model{tree: []*treeNode{{key: "overview", kind: kindOverview, title: "Overview"}}, selected: 0, width: 80, height: 10, mode: modeHelp}
+
+	// down increments, up decrements, end jumps to max, home resets.
+	updated, _ := m.handleKey(tea.KeyPressMsg{Code: tea.KeyDown})
+	got := updated.(model)
+	if got.helpScroll != 1 {
+		t.Fatalf("down must scroll help by one line, got %d", got.helpScroll)
+	}
+	row, _ := got.handleKey(tea.KeyPressMsg{Code: tea.KeyUp})
+	if row.(model).helpScroll != 0 {
+		t.Fatalf("up must undo the scroll, got %d", row.(model).helpScroll)
+	}
+	row, _ = got.handleKey(tea.KeyPressMsg{Code: tea.KeyEnd})
+	got = row.(model)
+	if got.helpScroll != got.helpMaxScroll() {
+		t.Fatalf("end must jump to max scroll, got %d want %d", got.helpScroll, got.helpMaxScroll())
+	}
+	row, _ = got.handleKey(tea.KeyPressMsg{Code: tea.KeyHome})
+	if row.(model).helpScroll != 0 {
+		t.Fatalf("home must reset the scroll, got %d", row.(model).helpScroll)
+	}
+}

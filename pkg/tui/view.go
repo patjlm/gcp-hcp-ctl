@@ -261,11 +261,9 @@ func (m model) renderRegions() string {
 	return modalStyle.Width(min(max(m.width-4, 24), 60)).Render(b.String())
 }
 
-// renderHelp renders the key reference overlay: the global bindings (line 1
-// of the footer) plus the keys for the current view (line 2 of the footer).
-func (m model) renderHelp() string {
-	var b strings.Builder
-	b.WriteString(modalTitleStyle.Render("Keys") + "\n\n")
+// helpBody renders the scrollable body of the help modal: the global
+// bindings plus the keys for the current view, wrapped, as a line slice.
+func helpBody(m model) []string {
 	modalWidth := min(max(m.width-4, 24), 76)
 	const keyCol = 16                    // width of the key column (%-16s)
 	const prefix = 2 + keyCol + 1        // "  " + key + trailing space
@@ -274,26 +272,73 @@ func (m model) renderHelp() string {
 		descWidth = 8
 	}
 	indent := strings.Repeat(" ", prefix)
+	lines := []string{}
 	renderSection := func(title string, rows [][2]string) {
-		b.WriteString(mutedStyle.Render(title) + "\n")
+		lines = append(lines, mutedStyle.Render(title))
 		for _, row := range rows {
-			lines := wrapHelpLine(row[1], descWidth)
-			fmt.Fprintf(&b, "  %s %s\n", keyStyle.Render(fmt.Sprintf("%-16s", row[0])), lines[0])
-			for _, cont := range lines[1:] {
-				fmt.Fprintf(&b, "%s%s\n", indent, cont)
+			wrapped := wrapHelpLine(row[1], descWidth)
+			lines = append(lines, fmt.Sprintf("  %s %s", keyStyle.Render(fmt.Sprintf("%-16s", row[0])), wrapped[0]))
+			for _, cont := range wrapped[1:] {
+				lines = append(lines, indent+cont)
 			}
 		}
-		b.WriteString("\n")
+		lines = append(lines, "")
 	}
 	renderSection("Global", globalKeysHelp)
 	if n := m.selectedNode(); n != nil {
 		if rows := viewKeys(n.kind, n); len(rows) > 0 {
 			renderSection(viewTitle(n.kind)+" — this view", rows)
 		} else {
-			b.WriteString(mutedStyle.Render(viewTitle(n.kind) + " — no view-specific keys\n\n"))
+			lines = append(lines, mutedStyle.Render(viewTitle(n.kind)+" — no view-specific keys"))
+			lines = append(lines, "")
 		}
 	}
-	b.WriteString(mutedStyle.Render("esc closes"))
+	return lines
+}
+
+// helpInnerHeight is the scroll window size for the help modal: the screen
+// height minus the modal chrome (rounded border 2 + vertical padding 2 +
+// title 1 + the blank line after the title + the scroll indicator/footer).
+// When the body fits, the modal is shorter than that bound.
+func (m model) helpInnerHeight() int {
+	return max(m.height-8, 2)
+}
+
+// helpMaxScroll is the largest helpScroll still showing content.
+func (m model) helpMaxScroll() int {
+	return max(0, len(helpBody(m))-m.helpInnerHeight())
+}
+
+// renderHelp renders the key reference overlay: the global bindings (line 1
+// of the footer) plus the keys for the current view (line 2 of the footer).
+// On short screens the body is clipped and scrollable with ↑↓/pgup/pgdn;
+// the footer hint stays pinned to the bottom.
+func (m model) renderHelp() string {
+	body := helpBody(m)
+	inner := m.helpInnerHeight()
+	maxScroll := max(0, len(body)-inner)
+	scroll := min(max(m.helpScroll, 0), maxScroll)
+
+	modalWidth := min(max(m.width-4, 24), 76)
+	var b strings.Builder
+	b.WriteString(modalTitleStyle.Render("Keys") + "\n\n")
+	visible := body
+	if len(visible) > inner {
+		visible = visible[scroll : scroll+inner]
+	}
+	if scroll > 0 {
+		b.WriteString(mutedStyle.Render("↑") + "\n")
+	}
+	for _, line := range visible {
+		b.WriteString(line + "\n")
+	}
+	switch {
+	case len(body) > inner && scroll < maxScroll:
+		b.WriteString(mutedStyle.Render("↓") + "\n")
+		b.WriteString(mutedStyle.Render("↑↓/pgup/pgdn scroll · esc closes"))
+	default:
+		b.WriteString(mutedStyle.Render("esc closes"))
+	}
 	return modalStyle.Width(modalWidth).Render(b.String())
 }
 
